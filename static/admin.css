@@ -1,0 +1,24 @@
+/* 控制台樣式 */
+body {
+  font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  max-width: 640px; margin: 30px auto; padding: 0 16px; color: #222;
+}
+h1 { font-size: 22px; }
+h2 { font-size: 17px; margin-top: 24px; }
+.card { border: 1px solid #ddd; border-radius: 10px; padding: 18px; margin-top: 14px; }
+.row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 0; border-bottom: 1px solid #f0f0f0;
+}
+button {
+  padding: 10px 16px; border: 0; border-radius: 8px; color: #fff;
+  font-size: 15px; cursor: pointer; margin-right: 8px;
+}
+.start { background: #137333; }
+.reset { background: #c5221f; }
+.save { background: #1558d6; }
+input { width: 80px; padding: 6px; border: 1px solid #ccc; border-radius: 6px; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+td, th { padding: 6px; border-bottom: 1px solid #eee; text-align: left; }
+.big { font-size: 30px; font-weight: 700; color: #1558d6; }
+.muted { color: #888; font-size: 13px; }
