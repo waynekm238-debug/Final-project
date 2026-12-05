@@ -13,12 +13,6 @@ LEFT hand (movement)
 RIGHT hand (attack)
   swipe DOWN ........... slash
 
-WEAPON (any stick: pen, chopsticks, ruler, umbrella, toy sword...)
-  Grip a stick in your RIGHT hand: your fighter holds a sword (8 damage, long reach)
-  and swinging the stick in ANY direction is a slash.
-  Open right hand: your fighter only punches (4 damage, short reach, swipe DOWN to punch).
-  The game checks whether the fingers are curled around something, so an empty fist also counts.
-
 Keys: S sliders, R restart, Q / Esc quit.
 """
 
@@ -36,7 +30,7 @@ import mediapipe as mp
 import numpy as np
 
 
-WINDOW = "Hand Fighter 2P - stick weapon"
+WINDOW = "Hand Fighter 2P - two hands"
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
     "hand_landmarker/float16/1/hand_landmarker.task"
@@ -73,13 +67,6 @@ MIN_GAP = 110               # fighters can't get closer than this
 JUMP_RISE_SPEED = 1.55      # screen heights per second
 JUMP_GRAVITY = 4.2
 
-# ---------------- weapon (a stick gripped in the right hand) ----------------
-GRIP_FINGERS = 3            # this many of the 4 fingers must be curled to count as gripping a stick
-GRIP_KEEP = 0.3             # seconds the weapon stays after the grip was last seen (smooths out flicker)
-SWING_MIN_STEP = 0.10       # with a weapon: the right hand moving this far in one tracking step = a swing
-PUNCH_DMG = 4               # attack without a weapon
-PUNCH_REACH = 150
-
 P1_ACCENT = (65, 220, 255)  # yellow (BGR)
 P2_ACCENT = (255, 170, 60)  # blue (BGR)
 
@@ -115,21 +102,8 @@ def make_background(width: int, height: int):
     return frame
 
 
-def hand_is_gripping(lm) -> bool:
-    """True when the fingers are curled around something (a stick, pen, umbrella...).
-    A finger is curled when its tip is closer to the wrist than its middle joint is."""
-    wrist = lm[0]
-
-    def dist(a, b):
-        return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
-
-    curled = sum(1 for tip, mid in ((8, 6), (12, 10), (16, 14), (20, 18))
-                 if dist(lm[tip], wrist) < dist(lm[mid], wrist))
-    return curled >= GRIP_FINGERS
-
-
 def draw_stick_fighter(frame, x, ground_y, scale, phase, attacking, facing=1, crouch=0.0,
-                       airborne=False, accent=P1_ACCENT, flash=False, armed=True) -> None:
+                       airborne=False, accent=P1_ACCENT, flash=False) -> None:
     """Draw one fighter. facing +1 looks right, -1 looks left. crouch 0 standing ~ 1 ducking."""
     f = 1 if facing >= 0 else -1
     ink = (90, 90, 255) if flash else (225, 235, 245)
@@ -176,16 +150,10 @@ def draw_stick_fighter(frame, x, ground_y, scale, phase, attacking, facing=1, cr
     else:
         angle = math.radians(-65)
     tip = (hilt[0] + f * int(blade_length * math.cos(angle)), hilt[1] + int(blade_length * math.sin(angle)))
-    if armed:                                   # holding a stick: sword
-        cv2.line(frame, sword_shoulder, hilt, ink, body)
-        cv2.line(frame, hilt, tip, acc, max(4, int(13 * scale)))
-        cv2.line(frame, hilt, tip, (245, 250, 255), max(2, int(4 * scale)))
-        cv2.circle(frame, hilt, max(4, int(7 * scale)), (75, 65, 100), -1)
-    else:                                       # empty hand: a fist that punches straight forward
-        reach = (40 + 45 * math.sin(math.pi * min(1.0, max(0.0, phase / 0.3)))) if attacking else 40
-        fist = (x + f * int(reach * scale), ground_y - int(140 * sy))
-        cv2.line(frame, sword_shoulder, fist, ink, body)
-        cv2.circle(frame, fist, max(6, int(10 * scale)), acc, -1)
+    cv2.line(frame, sword_shoulder, hilt, ink, body)
+    cv2.line(frame, hilt, tip, acc, max(4, int(13 * scale)))
+    cv2.line(frame, hilt, tip, (245, 250, 255), max(2, int(4 * scale)))
+    cv2.circle(frame, hilt, max(4, int(7 * scale)), (75, 65, 100), -1)
 
 
 class HandSlot:
@@ -202,7 +170,6 @@ class HandSlot:
         self.points = None
         self.trail = deque(maxlen=16)
         self.last_gesture = -10.0
-        self.grip_seen = -10.0          # last time this hand was seen gripping something
 
 
 class Player:
@@ -224,7 +191,6 @@ class Player:
         self.attack_started = -10.0
         self.flash_until = 0.0
         self.hands = {"move": HandSlot(), "atk": HandSlot()}
-        self.has_weapon = False
 
     @property
     def on_ground(self):
@@ -341,13 +307,11 @@ class Game:
         # ----- RIGHT hand: slash -----
         if A is not None and A["prev"]:
             ats = p.hands["atk"]
-            if A["fresh"] and alive and now - ats.last_gesture > GESTURE_COOLDOWN and now - p.attack_started > ATTACK_SECONDS:
-                down = abs(A["dy"]) > abs(A["dx"]) * 1.2 and A["dy"] >= SWIPE_MIN_Y
-                toward = abs(A["dx"]) > abs(A["dy"]) * 1.2 and (1 if A["dx"] > 0 else -1) == p.facing
-                swing = p.has_weapon and math.hypot(A["dx"], A["dy"]) >= SWING_MIN_STEP and not toward
-                if down or swing:
-                    ats.last_gesture = now
-                    self.do_slash(p, now)
+            if (A["fresh"] and alive and now - ats.last_gesture > GESTURE_COOLDOWN
+                    and now - p.attack_started > ATTACK_SECONDS
+                    and abs(A["dy"]) > abs(A["dx"]) * 1.2 and A["dy"] >= SWIPE_MIN_Y):
+                ats.last_gesture = now
+                self.do_slash(p, now)
 
         for role, d in info.items():
             slot = p.hands[role]
@@ -365,15 +329,14 @@ class Game:
         p.attack_started = now
         opp = self.opponent(p)
         gap = (opp.x - p.x) * p.facing
-        reach, dmg = (SLASH_REACH, SLASH_DMG) if p.has_weapon else (PUNCH_REACH, PUNCH_DMG)
-        if 0 < gap <= reach * self.scale and self.winner is None:
+        if 0 < gap <= SLASH_REACH * self.scale and self.winner is None:
             if opp.crouch_amt > 0.5:
                 self.float_text(opp, "DUCK!", (230, 230, 230), now)
                 return
-            opp.hp = max(0, opp.hp - dmg)
+            opp.hp = max(0, opp.hp - SLASH_DMG)
             opp.flash_until = now + 0.25
             opp.x += p.facing * int(KNOCKBACK * self.scale)
-            self.float_text(opp, f"-{dmg}", (70, 70, 255), now)
+            self.float_text(opp, f"-{SLASH_DMG}", (70, 70, 255), now)
             if opp.hp <= 0:
                 self.winner = p
 
@@ -393,7 +356,6 @@ class Game:
 
     def update(self, now, dt):
         for p in (self.p1, self.p2):
-            p.has_weapon = now - p.hands["atk"].grip_seen < GRIP_KEEP          # gripping a stick?
             if p.jump_offset > 0.0 or p.jump_vy != 0.0:                  # jump physics
                 p.jump_offset += p.jump_vy * dt
                 p.jump_vy -= JUMP_GRAVITY * self.h * dt
@@ -415,8 +377,7 @@ class Game:
         for p in (self.p1, self.p2):
             attacking = 0 <= now - p.attack_started <= ATTACK_SECONDS
             draw_stick_fighter(frame, p.x, g - int(p.jump_offset), s, now - p.attack_started, attacking,
-                               p.facing, p.crouch_amt, not p.on_ground, p.accent, now < p.flash_until,
-                               armed=p.has_weapon)
+                               p.facing, p.crouch_amt, not p.on_ground, p.accent, now < p.flash_until)
         for p in (self.p1, self.p2):                                     # the players' hands
             for role, slot in p.hands.items():
                 pts = tuple(slot.trail)
@@ -428,7 +389,7 @@ class Game:
                     for pt in slot.points:
                         cv2.circle(frame, pt, max(2, int(3 * s / 1.5)), (240, 240, 240), -1)
                     lx, ly = slot.points[0]
-                    label = f"{p.pid}P " + ("MOVE" if role == "move" else ("ATK+WEAPON" if p.has_weapon else "ATK"))
+                    label = f"{p.pid}P {'MOVE' if role == 'move' else 'ATK'}"
                     cv2.putText(frame, label, (lx - int(30 * s), ly + int(28 * s)),
                                 cv2.FONT_HERSHEY_SIMPLEX, .5 * s, p.accent, thin)
         for f in self.floaters:
@@ -456,7 +417,7 @@ class Game:
             else:
                 cv2.rectangle(frame, (x0 + bar_w - fill, top), (x0 + bar_w, top + bar_h), col, -1)
             cv2.rectangle(frame, (x0, top), (x0 + bar_w, top + bar_h), p.accent, max(1, int(2 * s / 1.5)))
-            info = f"{p.pid}P  HP {p.hp}   {'SWORD' if p.has_weapon else 'FIST'}"
+            info = f"{p.pid}P  HP {p.hp}"
             (tw, _), _ = cv2.getTextSize(info, font, .5 * s, max(1, int(s)))
             ty = top + bar_h + int(20 * s)
             cv2.putText(frame, info, (x0 if p.pid == 1 else x0 + bar_w - tw, ty), font, .5 * s, p.accent, max(1, int(s)))
@@ -464,7 +425,7 @@ class Game:
         cv2.putText(frame, "VS", (w // 2 - tw // 2, top + bar_h), font, .9 * s, (230, 220, 245), max(2, int(2 * s)))
         hints = [
             "LEFT hand: move L/R = walk  |  flick UP = jump  |  hold LOW = duck",
-            "RIGHT hand: grip a STICK = sword, swing it any way | open hand = fist, swipe DOWN",
+            "RIGHT hand: swipe DOWN = slash   (ducking dodges the slash)",
         ]
         y = int(88 * s)
         for line in hints:
@@ -651,8 +612,6 @@ def main() -> None:
                                 slot = p.hands[role]
                                 slot.points = [(int((1.0 - pt.x) * width), int(pt.y * height)) for pt in lm]
                                 slot.trail.append((int(x * width), int(y * height)))
-                                if hand_is_gripping(lm):
-                                    slot.grip_seen = now
                                 hands[role] = (x, y)
                             game.handle_player(p, hands, now, settings["sensitivity"])
                     game.expire_hands(now)
@@ -705,398 +664,6 @@ def main() -> None:
     finally:
         camera.release()
         cv2.destroyAllWindows()
-
-
-# =====================================================================
-#  SKILLS ADD-ON  (paste this whole block ABOVE the last two lines:
-#      if __name__ == "__main__":
-#          main()
-#  Nothing else in the basic file needs to change.)
-#
-#  1. DASH SLASH  - RIGHT hand: fast flick toward the enemy        (JUMP to dodge)
-#  2. ENERGY BEAM - RIGHT hand: hold HIGH and still to charge,
-#                   then swipe DOWN (Lv1 / Lv2)                      (DUCK to dodge)
-#  3. SUPER       - BOTH hands swipe DOWN together -> shockwave
-#                   along the ground, 8 s cooldown                   (JUMP to dodge)
-# =====================================================================
-
-DASH_MIN_X = 0.09           # right hand sideways flick this fast -> dash slash
-CHARGE_MAX_Y = 0.42         # right hand higher than this and still -> charge
-STILL_SPEED = 0.35          # slower than this counts as "still"
-CHARGE_STEPS = (0.8, 1.6)   # seconds to reach beam Lv1 / Lv2
-CHARGE_KEEP = 4.0           # a charge is lost after this many seconds unused
-SUPER_WINDOW = 0.18         # both hands must swipe down within this many seconds
-SLASH_DELAY = 0.10          # a slash waits this long in case the other hand joins for a SUPER
-DASH_DMG = 12
-BEAM_DMG = (10, 18)
-SUPER_DMG = 20
-DASH_REACH = 150
-DASH_SECONDS = 0.20
-DASH_SPEED = 1.4
-DASH_COOLDOWN = 1.0
-SUPER_COOLDOWN = 8.0
-BEAM_SPEED = 0.9
-WAVE_SPEED = 0.8
-
-# keep the basic versions so the add-on can call them
-_base_player_reset = Player.reset
-_base_game_init = Game.__init__
-_base_game_reset = Game.reset
-_base_handle_player = Game.handle_player
-_base_do_slash = Game.do_slash
-_base_update = Game.update
-_base_draw = Game.draw
-
-
-def _skills_player_reset(self):
-    _base_player_reset(self)
-    self.pending_slash_at = None    # a slash waiting a moment in case it becomes a SUPER
-    self.move_down_at = None        # when the left hand last swiped down
-    self.super_ready = 0.0
-    self.super_at = -10.0
-    self.dash_until = 0.0
-    self.dash_ready = 0.0
-    self.dash_hit_done = True
-    self.charge_level = 0
-    self.charge_progress = 0.0
-    self.still_since = None
-    self.charge_reached = 0.0
-
-
-def _skills_game_init(self, width, height):
-    self.beams = []
-    self.waves = []
-    _base_game_init(self, width, height)
-
-
-def _skills_game_reset(self):
-    _base_game_reset(self)
-    self.beams.clear()
-    self.waves.clear()
-
-
-def _skills_handle_player(self, p, hands, now, sens=1.0):
-    # read how far each hand moved BEFORE the basic code stores the new positions
-    moved = {}
-    for role in ("move", "atk"):
-        slot = p.hands[role]
-        pos = hands.get(role)
-        if pos is not None and slot.last is not None:
-            dtm = max(1e-3, now - slot.last_time)
-            moved[role] = (pos[0], pos[1], (pos[0] - slot.last[0]) * sens, (pos[1] - slot.last[1]) * sens, dtm)
-    _base_handle_player(self, p, hands, now, sens)      # walk / jump / duck / slash as before
-    alive = self.winner is None
-
-    if "move" in moved:                                 # LEFT hand fast down = half of a SUPER
-        x, y, dx, dy, dtm = moved["move"]
-        if dtm <= SWIPE_MAX_SECONDS and alive and abs(dy) > abs(dx) * 1.2 and dy >= SWIPE_MIN_Y:
-            p.move_down_at = now
-            if (p.pending_slash_at is not None and now - p.pending_slash_at <= SUPER_WINDOW
-                    and now >= p.super_ready):
-                p.pending_slash_at = None
-                self.do_super(p, now)
-
-    if "atk" in moved:
-        x, y, dx, dy, dtm = moved["atk"]
-        ats = p.hands["atk"]
-        if (dtm <= SWIPE_MAX_SECONDS and alive and p.pending_slash_at is None
-                and now - ats.last_gesture > GESTURE_COOLDOWN and now - p.attack_started > ATTACK_SECONDS
-                and abs(dx) > abs(dy) * 1.2 and abs(dx) >= DASH_MIN_X
-                and (1 if dx > 0 else -1) == p.facing and now >= p.dash_ready):
-            ats.last_gesture = now                      # skill 1: dash slash
-            p.dash_until = now + DASH_SECONDS
-            p.dash_ready = now + DASH_COOLDOWN
-            p.dash_hit_done = False
-            p.attack_started = now
-            self.float_text(p, "DASH!", p.accent, now)
-        speed = math.hypot(dx, dy) / dtm                # skill 2: charge while the right hand is high and still
-        if speed < STILL_SPEED and y < CHARGE_MAX_Y and p.on_ground and not p.crouching and alive:
-            if p.still_since is None:
-                p.still_since = now
-            held = now - p.still_since
-            lvl = sum(1 for t in CHARGE_STEPS if held >= t)
-            if lvl > p.charge_level:
-                p.charge_level = lvl
-                p.charge_reached = now
-                self.float_text(p, f"CHARGE Lv{lvl}", p.accent, now)
-            p.charge_progress = min(1.0, held / CHARGE_STEPS[-1])
-        else:
-            p.still_since = None
-            p.charge_progress = p.charge_level / len(CHARGE_STEPS)
-
-    if now - p.super_at < 0.4:                          # don't duck from the follow-through of a SUPER
-        p.crouching = False
-        p.low_since = None
-
-
-def _skills_do_slash(self, p, now):
-    """The basic code calls this when the right hand swipes down. Decide what it becomes."""
-    if p.charge_level > 0:                                                         # skill 2: beam
-        self.fire_beam(p, now)
-    elif p.move_down_at is not None and now - p.move_down_at <= SUPER_WINDOW and now >= p.super_ready:
-        self.do_super(p, now)                                                      # skill 3: super
-    else:
-        p.pending_slash_at = now                       # normal slash, a moment later
-
-
-def _skills_try_hit(self, att, dfn, kind, dmg, now):
-    grey = (230, 230, 230)
-    if kind == "beam" and dfn.crouch_amt > 0.5:
-        self.float_text(dfn, "DUCK!", grey, now)
-        return False
-    if kind in ("dash", "super") and not dfn.on_ground:
-        self.float_text(dfn, "JUMPED!", grey, now)
-        return False
-    dfn.hp = max(0, dfn.hp - dmg)
-    dfn.flash_until = now + 0.25
-    dfn.x += att.facing * int(KNOCKBACK * self.scale)
-    self.float_text(dfn, f"-{dmg}", (70, 70, 255), now)
-    if dfn.hp <= 0 and self.winner is None:
-        self.winner = att
-    return True
-
-
-def _skills_fire_beam(self, p, now):
-    s = self.scale
-    lvl = p.charge_level
-    p.charge_level = 0
-    p.charge_progress = 0.0
-    p.still_since = None
-    p.attack_started = now
-    self.beams.append({"owner": p, "x": float(p.x + p.facing * int(70 * s)),
-                       "y": self.ground_y - int(p.jump_offset) - int(130 * s),
-                       "dir": p.facing, "lvl": lvl, "resolved": False})
-    self.float_text(p, f"BEAM Lv{lvl}!", p.accent, now)
-
-
-def _skills_do_super(self, p, now):
-    s = self.scale
-    p.super_ready = now + SUPER_COOLDOWN
-    p.super_at = now
-    p.move_down_at = None
-    p.attack_started = now
-    p.crouching = False
-    self.waves.append({"owner": p, "x": float(p.x + p.facing * int(60 * s)), "dir": p.facing, "resolved": False})
-    self.float_text(p, "SUPER!", p.accent, now)
-
-
-def _skills_update(self, now, dt):
-    s = self.scale
-    for p in (self.p1, self.p2):
-        opp = self.opponent(p)
-        if p.pending_slash_at is not None and now - p.pending_slash_at >= SLASH_DELAY:
-            p.pending_slash_at = None
-            _base_do_slash(self, p, now)                                # the basic slash (duck dodges it)
-        if p.charge_level > 0 and now - p.charge_reached > CHARGE_KEEP and p.still_since is None:
-            p.charge_level = 0
-            p.charge_progress = 0.0
-        if now < p.dash_until:                                          # dash movement + hit
-            p.x += int(p.facing * DASH_SPEED * self.w * dt)
-            if not p.dash_hit_done and (opp.x - p.x) * p.facing <= DASH_REACH * s:
-                p.dash_hit_done = True
-                p.dash_until = now
-                if self.winner is None:
-                    self.try_hit(p, opp, "dash", DASH_DMG, now)
-        else:
-            p.dash_hit_done = True
-    for b in self.beams:                                                # beams fly
-        b["x"] += b["dir"] * BEAM_SPEED * self.w * dt
-        if not b["resolved"] and self.winner is None:
-            dfn = self.opponent(b["owner"])
-            if (dfn.x - b["x"]) * b["dir"] <= int(25 * s):
-                b["resolved"] = True
-                if self.try_hit(b["owner"], dfn, "beam", BEAM_DMG[b["lvl"] - 1], now):
-                    b["dead"] = True
-    self.beams = [b for b in self.beams if not b.get("dead") and -50 < b["x"] < self.w + 50]
-    for wv in self.waves:                                               # shockwaves roll
-        wv["x"] += wv["dir"] * WAVE_SPEED * self.w * dt
-        if not wv["resolved"] and self.winner is None:
-            dfn = self.opponent(wv["owner"])
-            if (dfn.x - wv["x"]) * wv["dir"] <= int(20 * s):
-                wv["resolved"] = True
-                if self.try_hit(wv["owner"], dfn, "super", SUPER_DMG, now):
-                    wv["dead"] = True
-    self.waves = [w for w in self.waves if not w.get("dead") and -80 < w["x"] < self.w + 80]
-    _base_update(self, now, dt)
-
-
-def _skills_draw(self, frame, now):
-    _base_draw(self, frame, now)
-    s, g = self.scale, self.ground_y
-    thin = max(1, int(2 * s / 1.5))
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    for wv in self.waves:                                               # super: spikes along the ground
-        acc = wv["owner"].accent
-        for i in range(4):
-            bx = int(wv["x"] - wv["dir"] * i * 26 * s)
-            hgt = int((70 - 15 * i) * s)
-            pts = np.array([[bx - int(14 * s), g], [bx + int(14 * s), g], [bx, g - hgt]], np.int32)
-            cv2.fillPoly(frame, [pts], acc if i % 2 == 0 else (240, 240, 250))
-    for p in (self.p1, self.p2):                                        # charge rings
-        cy = g - int(p.jump_offset) - int(110 * s * (1 - 0.38 * p.crouch_amt))
-        if p.charge_level > 0:
-            r = int((75 + 10 * math.sin(now * 12)) * s)
-            col = p.accent if p.charge_level == 1 else (120, 120, 255)
-            cv2.circle(frame, (p.x, cy), r, col, max(2, int((2 + 2 * p.charge_level) * s / 1.5)))
-        elif p.still_since is not None and p.charge_progress > 0.05:
-            cv2.circle(frame, (p.x, cy), int((30 + 45 * p.charge_progress) * s), p.accent, thin)
-    for b in self.beams:                                                # beams
-        bx, by = int(b["x"]), int(b["y"])
-        r = int((16 if b["lvl"] == 1 else 26) * s)
-        acc = b["owner"].accent
-        cv2.line(frame, (bx - b["dir"] * int(70 * s), by), (bx, by), acc, max(2, r // 2))
-        cv2.circle(frame, (bx, by), r, acc, -1)
-        cv2.circle(frame, (bx, by), max(3, r // 2), (250, 250, 255), -1)
-    bar_w, margin = int(self.w * 0.36), int(30 * s)                     # skill status under each HP bar
-    y = int(18 * s) + int(16 * s) + int(40 * s)
-    for p in (self.p1, self.p2):
-        sup = "OK" if now >= p.super_ready else f"{int(p.super_ready - now) + 1}s"
-        beam = f"Lv{p.charge_level}" if p.charge_level else ("..." if p.still_since is not None else "-")
-        txt = f"DASH:{'OK' if now >= p.dash_ready else '..'}  BEAM:{beam}  SUPER:{sup}"
-        (tw, _), _ = cv2.getTextSize(txt, font, .42 * s, max(1, int(s)))
-        x0 = margin if p.pid == 1 else self.w - margin - tw
-        cv2.putText(frame, txt, (x0, y), font, .42 * s, p.accent, max(1, int(s)))
-    hint = "SKILLS: right hand flick to foe = DASH | hold right hand HIGH, then swipe DOWN = BEAM | both hands DOWN = SUPER"
-    (tw, _), _ = cv2.getTextSize(hint, font, .36 * s, max(1, int(s)))
-    cv2.putText(frame, hint, (self.w // 2 - tw // 2, int(126 * s)), font, .36 * s, (150, 230, 200), max(1, int(s)))
-
-
-Player.reset = _skills_player_reset
-Game.__init__ = _skills_game_init
-Game.reset = _skills_game_reset
-Game.handle_player = _skills_handle_player
-Game.do_slash = _skills_do_slash
-Game.try_hit = _skills_try_hit
-Game.fire_beam = _skills_fire_beam
-Game.do_super = _skills_do_super
-Game.update = _skills_update
-Game.draw = _skills_draw
-# ======================= end of SKILLS ADD-ON =======================
-
-
-# =====================================================================
-#  GUARD ADD-ON  (paste this whole block ABOVE the last two lines:
-#      if __name__ == "__main__":
-#          main()
-#  If you also use the SKILLS ADD-ON, paste this one AFTER it.)
-#
-#  GUARD: raise BOTH hands slowly above your chest, close together, and hold still.
-#         While guarding you take only 30% damage.
-#         The SUPER shockwave (skills add-on) breaks the guard and does full damage.
-# =====================================================================
-
-GUARD_MAX_Y = 0.50          # both hands higher than this ...
-GUARD_MAX_DX = 0.14         # ... this close together ...
-GUARD_STILL = 0.60          # ... and slower than this -> guard
-GUARD_HOLD = 0.12           # hold the pose this long before the guard is up
-GUARD_RATIO = 0.3           # share of the damage that still gets through
-GUARD_BREAK_LOCK = 1.0      # seconds you can't guard after a guard break
-
-_g_base_player_reset = Player.reset
-_g_base_handle_player = Game.handle_player
-_g_base_update = Game.update
-_g_base_draw = Game.draw
-
-
-def _guard_player_reset(self):
-    _g_base_player_reset(self)
-    self.guarding = False
-    self.guard_since = None
-    self.guard_broken_at = -10.0
-
-
-def _guard_apply(self, now, before):
-    """Whoever was guarding before this step only keeps GUARD_RATIO of the damage they just took."""
-    for p in (self.p1, self.p2):
-        hp0, was_guarding = before[p]
-        lost = hp0 - p.hp
-        if lost <= 0 or not was_guarding or p.guard_broken_at == now:
-            continue
-        kept = max(1, round(lost * GUARD_RATIO))
-        p.hp = hp0 - kept
-        if p.hp > 0 and self.winner is self.opponent(p):
-            self.winner = None
-        for f in self.floaters:                         # turn "-8" into "GUARD -2"
-            if f["t"] == now and f["text"].startswith("-") and abs(f["x"] - p.x) < 250 * self.scale:
-                f["text"] = f"GUARD -{kept}"
-                f["color"] = (230, 230, 230)
-
-
-def _guard_handle_player(self, p, hands, now, sens=1.0):
-    cur = {}                                            # where the hands are and how fast they move
-    for role in ("move", "atk"):
-        slot = p.hands[role]
-        pos = hands.get(role)
-        if pos is not None and slot.last is not None:
-            dtm = max(1e-3, now - slot.last_time)
-            speed = math.hypot((pos[0] - slot.last[0]) * sens, (pos[1] - slot.last[1]) * sens) / dtm
-            cur[role] = (pos[0], pos[1], speed)
-    pose = ("move" in cur and "atk" in cur and self.winner is None and p.on_ground and not p.crouching
-            and now - p.guard_broken_at > GUARD_BREAK_LOCK
-            and cur["move"][1] < GUARD_MAX_Y and cur["atk"][1] < GUARD_MAX_Y
-            and abs(cur["move"][0] - cur["atk"][0]) < GUARD_MAX_DX
-            and cur["move"][2] < GUARD_STILL and cur["atk"][2] < GUARD_STILL)
-    if pose:
-        if p.guard_since is None:
-            p.guard_since = now
-        p.guarding = now - p.guard_since >= GUARD_HOLD
-    else:
-        p.guard_since = None
-        p.guarding = False
-
-    charge_before = (getattr(p, "charge_level", 0), getattr(p, "charge_reached", 0.0))
-    before = {q: (q.hp, q.guarding) for q in (self.p1, self.p2)}
-    _g_base_handle_player(self, p, hands, now, sens)
-    _guard_apply(self, now, before)
-    if p.guarding and hasattr(p, "charge_level"):     # guarding never charges a beam
-        p.charge_level, p.charge_reached = charge_before
-        p.still_since = None
-
-
-def _guard_update(self, now, dt):
-    before = {q: (q.hp, q.guarding) for q in (self.p1, self.p2)}
-    _g_base_update(self, now, dt)
-    _guard_apply(self, now, before)
-
-
-def _guard_draw(self, frame, now):
-    _g_base_draw(self, frame, now)
-    s, g = self.scale, self.ground_y
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    for p in (self.p1, self.p2):
-        if not p.guarding:
-            continue
-        cy = g - int(p.jump_offset) - int(110 * s)
-        start, end = (-70, 70) if p.facing > 0 else (110, 250)
-        center = (p.x + p.facing * int(45 * s), cy)
-        cv2.ellipse(frame, center, (int(55 * s), int(105 * s)), 0, start, end, (240, 240, 250), max(3, int(5 * s / 1.5)))
-        cv2.ellipse(frame, center, (int(45 * s), int(92 * s)), 0, start, end, p.accent, max(2, int(3 * s / 1.5)))
-        (tw, _), _ = cv2.getTextSize("GUARD", font, .55 * s, max(1, int(2 * s / 1.5)))
-        cv2.putText(frame, "GUARD", (p.x - tw // 2, g - int(p.jump_offset) - int(225 * s)),
-                    font, .55 * s, (240, 240, 250), max(1, int(2 * s / 1.5)))
-    hint = "GUARD: raise BOTH hands slowly, close together, hold still -> only 30% damage"
-    (tw, _), _ = cv2.getTextSize(hint, font, .36 * s, max(1, int(s)))
-    cv2.putText(frame, hint, (self.w // 2 - tw // 2, int(143 * s)), font, .36 * s, (230, 230, 240), max(1, int(s)))
-
-
-Player.reset = _guard_player_reset
-Game.handle_player = _guard_handle_player
-Game.update = _guard_update
-Game.draw = _guard_draw
-
-if hasattr(Game, "try_hit"):                            # with the skills add-on: SUPER breaks the guard
-    _g_base_try_hit = Game.try_hit
-
-    def _guard_try_hit(self, att, dfn, kind, dmg, now):
-        if kind == "super" and dfn.guarding:
-            dfn.guarding = False
-            dfn.guard_since = None
-            dfn.guard_broken_at = now
-            self.float_text(dfn, "GUARD BREAK!", (60, 60, 255), now)
-        return _g_base_try_hit(self, att, dfn, kind, dmg, now)
-
-    Game.try_hit = _guard_try_hit
-# ======================== end of GUARD ADD-ON ========================
 
 
 if __name__ == "__main__":
