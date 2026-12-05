@@ -156,6 +156,18 @@ class SkillSystem:
             return "ultimate"
         self._gain(gain)
         return name
+sys = SkillSystem(facing=+1)
+# ---- 每一幀 ----
+r = sys.update(hand_x, hand_y)
+if r["skill"]:
+    character.do_skill(r["skill"])     # projectile / uppercut / lunge / divekick /
+                                       # dash / backdash / slam / beam_1..3 / ultimate
+draw_charge_bar(r["charge_ratio"], r["charge_level"])   # 蓄力條(0~3 級)
+draw_super_meter(r["meter"])                            # 能量槽(0~100)
+sys.set_facing(character.facing)       # 角色面向改變就更新
+
+# ---- 手不見時 ----
+sys.reset()
 
     def reset(self):              # 手不見時呼叫
         self.prev = None; self.armed = True
