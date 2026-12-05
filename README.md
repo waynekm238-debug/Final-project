@@ -46,3 +46,117 @@ class CrouchControl:
 
     def reset(self):              # 手不見時呼叫
         self.crouching = False
+import time
+from collections import deque
+
+class SkillSystem:
+    """進階手勢技能系統。每幀 update(x, y) 一次(座標正規化 0~1)。
+    回傳 dict:{skill, charge_level, charge_ratio, meter, facing}。"""
+
+    COMBOS = [                      # 結尾方向序列符合就觸發;(指令, 技能, 加的能量)
+        (("d", "f"), "projectile", 20),
+        (("d", "u"), "uppercut",   15),
+        (("b", "f"), "lunge",      15),
+        (("u", "f"), "divekick",   10),
+        (("f", "f"), "dash",       10),
+        (("b", "b"), "backdash",    5),
+        (("d", "d"), "slam",       10),   # 能量滿 -> ultimate
+    ]
+
+    def __init__(self, facing=+1, flick_speed=1.6, rearm_speed=0.5,
+                 charge_steps=(0.5, 1.1, 1.7), combo_window=0.5, cooldown=0.35):
+        self.facing = 1 if facing >= 0 else -1
+        self.flick_speed = flick_speed     # 觸發一次「揮」的速度門檻(每秒幾個畫面寬)
+        self.rearm_speed = rearm_speed      # 速度降到這以下才算一招結束(一揮=一招)
+        self.charge_steps = charge_steps    # 蓄到 1/2/3 級各需幾秒
+        self.combo_window = combo_window    # 兩招之間最長間隔
+        self.cooldown = cooldown
+        self.prev = None; self.prev_t = 0.0
+        self.armed = True
+        self.flicks = deque()               # (方向, 時間)
+        self.still_since = None
+        self.charge_level = 0
+        self.meter = 0.0
+        self.last_skill_t = -10.0
+
+    def set_facing(self, facing):           # 角色轉向時呼叫,招式方向才會跟著對
+        self.facing = 1 if facing >= 0 else -1
+
+    def _symbol(self, vx, vy):
+        if abs(vx) >= abs(vy):
+            return "f" if vx * self.facing > 0 else "b"
+        return "u" if vy < 0 else "d"       # 影像 y 向下為正
+
+    def _gain(self, n):
+        self.meter = min(100.0, self.meter + n)
+
+    def update(self, x, y):
+        now = time.monotonic()
+        out = {"skill": None, "charge_level": self.charge_level,
+               "charge_ratio": 0.0, "meter": self.meter, "facing": self.facing}
+        if self.prev is None:
+            self.prev = (x, y); self.prev_t = now; return out
+        dt = now - self.prev_t
+        if dt <= 0:
+            return out
+        vx = (x - self.prev[0]) / dt
+        vy = (y - self.prev[1]) / dt
+        speed = (vx * vx + vy * vy) ** 0.5
+        self.prev = (x, y); self.prev_t = now
+
+        while self.flicks and now - self.flicks[0][1] > self.combo_window * 2:
+            self.flicks.popleft()
+
+        # 蓄力:手幾乎不動
+        if speed < self.rearm_speed:
+            self.armed = True
+            if self.still_since is None:
+                self.still_since = now
+            held = now - self.still_since
+            self.charge_level = sum(1 for s in self.charge_steps if held >= s)
+            out["charge_level"] = self.charge_level
+            out["charge_ratio"] = min(1.0, held / self.charge_steps[-1])
+        else:
+            self.still_since = None
+
+        # 一次揮 = 一招
+        if speed > self.flick_speed and self.armed and now - self.last_skill_t > self.cooldown:
+            self.armed = False
+            if self.charge_level > 0:                 # 蓄力完成 -> 放電,優先
+                lvl = self.charge_level
+                self.charge_level = 0
+                self.last_skill_t = now
+                self._gain(8 * lvl)
+                self.flicks.clear()
+                out.update(skill=f"beam_{lvl}", charge_level=0, meter=self.meter)
+                return out
+            if self.flicks and now - self.flicks[-1][1] > self.combo_window:
+                self.flicks.clear()
+            self.flicks.append((self._symbol(vx, vy), now))
+            skill = self._match()
+            if skill:
+                self.last_skill_t = now
+                out["skill"] = skill
+                self.flicks.clear()
+        out["meter"] = self.meter
+        return out
+
+    def _match(self):
+        syms = [s for s, _ in self.flicks]
+        best = None
+        for pattern, name, gain in self.COMBOS:
+            n = len(pattern)
+            if len(syms) >= n and tuple(syms[-n:]) == pattern and (best is None or n > best[0]):
+                best = (n, name, gain)
+        if not best:
+            return None
+        _, name, gain = best
+        if name == "slam" and self.meter >= 100:
+            self.meter = 0.0
+            return "ultimate"
+        self._gain(gain)
+        return name
+
+    def reset(self):              # 手不見時呼叫
+        self.prev = None; self.armed = True
+        self.flicks.clear(); self.still_since = None; self.charge_level = 0
