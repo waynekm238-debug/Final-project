@@ -1,20 +1,23 @@
-"""Hand Fighter 2P (two hands each, basic controls) - two players, one webcam, one computer.
+"""Hand Fighter 2P - two players, one webcam, one computer.
 
 Install: python -m pip install opencv-python mediapipe
-Run:     python stick_fighter_2p_right.py
+Run:     python hand_fighter_2p.py
 
-Two players stand side by side in front of the webcam. Each player uses only the RIGHT hand
-(keep the left hand down). The person on the left is 1P, the person on the right is 2P
-(put tape on the floor in the middle).
+Two players stand side by side in front of the webcam. The person on the left is 1P, the person
+on the right is 2P (put tape on the floor in the middle).
 
-RIGHT hand
+RIGHT hand (does everything)
   move left / right ........ walk
-  palm OPEN, move UP ....... jump
-  palm OPEN, move DOWN ..... duck (dodges the slash); bring the hand back up to stand
+  palm OPEN, move UP ....... jump (any hand that is not a fist)
+  FIST, move DOWN .......... duck (dodges the slash); bring the hand back up to stand
   flick the WRIST .......... sword slash (turn the palm quickly, like swinging a sword)
-  (with a closed hand, up / down does nothing, so you can move your hand back to the middle)
+  (open palm down / fist up do nothing, so you can move your hand back to the middle)
+LEFT hand
+  skills - not added yet. The game already follows it, so it never moves your fighter.
 
-Keys: S sliders, R restart, Q / Esc quit.
+Testing alone? Press 1 (solo test): every hand belongs to 1P, wherever you stand.
+
+Keys: 1 solo test, S sliders, R restart, Q / Esc quit.
 """
 
 import ctypes
@@ -32,7 +35,7 @@ import mediapipe as mp
 import numpy as np
 
 
-WINDOW = "Hand Fighter 2P - RIGHT hand only"
+WINDOW = "Hand Fighter 2P"
 TOO_DARK = 60               # camera picture darker than this (0~255) -> "TOO DARK" warning
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -47,31 +50,57 @@ HAND_CONNECTIONS = (
     (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20),
 )
 
-# Set to True for a player who wants to play with the LEFT hand instead of the right.
+# Set to True for a left-handed player: the LEFT hand does everything, the RIGHT hand is for skills.
 SWAP_HANDS = {1: False, 2: False}
-# Telling the right hand from the left: raise BOTH hands for about a second, once. The game sees
-# which one is on the right and learns how MediaPipe labels it (on some computers the labels are
-# swapped, so it can't just trust them). Before that, any one hand works; after that the left hand
-# is ignored. What it learned is saved, so next time it already knows. H in the game swaps it.
+# When only ONE of a player's hands is visible, the game needs to know if it is the left or the right
+# one. Whenever both hands are up it learns how MediaPipe labels them (on some computers the labels
+# are swapped, so it can't just trust them). What it learned is saved for next time.
 HAND_LABEL_FILE = Path(tempfile.gettempdir()) / "stick_fighter_right_hand.txt"
 HAND_LABEL_VOTES = {"Left": 0, "Right": 0}   # votes for "this MediaPipe label = the player's right hand"
 LOCK_VOTES = 3                               # this many more votes for one label -> learned
+# Each hand is FOLLOWED from frame to frame, so it keeps its job even when the hands cross
+# (the left hand walking past the right one) or a hand goes a bit over the middle line.
+TRACK_KEEP = 0.7            # a hand the camera lost is still waited for this long (seconds)
+TRACK_MAX_MOVE = 0.22       # a hand can't jump farther than this between two tracking frames
+                            # (+ a bit more for every moment it was lost)
+LABEL_PENALTY = 0.12        # MediaPipe says it's the other hand -> this much less likely to match
+CROSS_PENALTY = 0.08        # hand is on the other player's half -> this much less likely to match
+FIX_FRAMES = 6              # MediaPipe says this many frames in a row that the hands are swapped -> swap
+HANDS_APART = 0.12          # a player's two hands farther apart than this: trust where they are
+YOUNG = 0.25                # a hand that appeared less than this long ago can still be re-sorted by position
+SOLO = {"on": False}        # key 1: solo test - every hand belongs to 1P (one person can test both hands)
+
+# Finding hands: MediaPipe shrinks the picture a lot before looking for palms, so small hands far away
+# get missed. With two players, the left and right halves are searched separately (each hand looks
+# twice as big). Set to False if the game gets slow on your computer.
+SPLIT_VIEW = True
+SPLIT_OVERLAP = 0.12        # the two halves overlap this much around the middle (part of the width)
+HAND_LOST_WAIT = 0.6        # a hand the camera lost: keep ducking etc. this long before giving up
+GESTURE_MAX_GAP = 0.3       # a hand lost longer than this starts its jump / duck / slash fresh
+                            # (so a hand coming back after being lost doesn't fire a move)
+GESTURE_WINDOW = 0.3        # jump / duck: how far the hand moved within this much time (any frame rate)
+SLASH_WINDOW = 0.25         # slash: how far the sword hand turned within this much time
+SLASH_MAX_MOVE = 0.06       # a slash is the wrist turning IN PLACE: if the hand moved more than this,
+                            # it was a jump / duck / walk, not a slash
+HAND_SETTLE = 0.35          # a hand that just came into view (raised from below) can't jump / duck / slash yet
 
 # ---------------- gestures (hand position is 0~1 of the camera picture) ----------------
 SWIPE_MIN_Y = 0.08          # (only used by the skills / guard add-ons)
 SWIPE_MAX_SECONDS = 0.45
-JUMP_MIN_Y = 0.07           # the hand moves up this much in one tracking step -> jump        (was 0.10)
+JUMP_MIN_Y = 0.07           # the open hand moves up this much (part of the picture height) -> jump
 GESTURE_COOLDOWN = 0.25     # per hand: ignore gestures briefly so the hand coming back doesn't count (was 0.35)
 MOVE_GAIN = 1.3             # how far the fighter walks when the hand moves sideways         (was 0.85)
-WRIST_SWING_DEG = 20        # right palm turns at least this many degrees in one tracking step ...
-WRIST_SWING_SPEED = 300     # ... and at least this fast (degrees per second) -> sword slash
-DUCK_MIN_Y = 0.07           # the hand moves down this much in one tracking step -> duck
+WRIST_SWING_DEG = 30        # the sword hand turns this many degrees within SLASH_WINDOW -> slash
+DUCK_MIN_Y = 0.07           # the fist moves down this much -> duck
 STAND_RISE = 0.05           # while ducking, the hand coming back up this much -> stand up
 NO_JUMP_AFTER_STAND = 0.3   # no jump right after standing up (the same upward motion)
-REQUIRE_OPEN_PALM = True    # up / down only count with an open palm (False = any hand shape)
+REQUIRE_OPEN_PALM = True    # jump needs a hand that is NOT a fist, duck needs a fist (False = any hand shape)
 OPEN_RATIO = 1.45           # a finger is stretched when fingertip-to-wrist > this x knuckle-to-wrist
 OPEN_FINGERS = 3            # this many stretched fingers = open palm
 OPEN_KEEP = 0.35            # the palm counts as open for this long after it was last seen open
+FIST_RATIO = 1.15           # a finger is curled when fingertip-to-wrist < this x knuckle-to-wrist
+FIST_FINGERS = 3            # this many curled fingers = fist
+FIST_KEEP = 0.35            # the hand counts as a fist for this long after it was last seen as one
 
 # ---------------- combat ----------------
 MAX_HP = 100
@@ -128,6 +157,25 @@ def hand_is_open(lm) -> bool:
     stretched = sum(1 for tip, knuckle in ((8, 5), (12, 9), (16, 13), (20, 17))
                     if dist(lm[tip], wrist) > OPEN_RATIO * dist(lm[knuckle], wrist))
     return stretched >= OPEN_FINGERS
+
+
+def hand_is_fist(lm) -> bool:
+    """True when the hand is a fist (fingers curled in)."""
+    wrist = lm[0]
+
+    def dist(a, b):
+        return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+
+    curled = sum(1 for tip, knuckle in ((8, 5), (12, 9), (16, 13), (20, 17))
+                 if dist(lm[tip], wrist) < FIST_RATIO * dist(lm[knuckle], wrist))
+    return curled >= FIST_FINGERS
+
+
+def hand_shape(slot, now):
+    """'open', 'fist' or None, from whichever shape was seen last (and recently enough)."""
+    if slot.open_seen >= slot.fist_seen:
+        return "open" if now - slot.open_seen < OPEN_KEEP else None
+    return "fist" if now - slot.fist_seen < FIST_KEEP else None
 
 
 def hand_angle(lm) -> float:
@@ -206,11 +254,16 @@ class HandSlot:
         self.trail = deque(maxlen=16)
         self.last_gesture = -10.0
         self.open_seen = -10.0          # last time this hand was seen with an open palm
-        self.wrist = None               # wrist position this frame (set in main for the right hand)
-        self.angle = None               # palm angle this frame (set in main for the right hand)
+        self.fist_seen = -10.0          # last time this hand was seen as a fist
+        self.wrist = None               # wrist position this frame (set in main)
+        self.angle = None               # palm angle this frame (set in main)
         self.prev_wrist = None
         self.prev_angle = None
         self.prev_angle_time = -10.0
+        self.track_vel = (0.0, 0.0)     # how fast the hand moves (for following it)
+        self.track_start = -10.0        # when this hand appeared
+        self.pos_hist = deque()         # (time, wrist x, wrist y, hand shape) of the last moment
+        self.ang_hist = deque()         # (time, palm angle) of the last moment
 
 
 class Player:
@@ -232,7 +285,9 @@ class Player:
         self.stood_at = -10.0
         self.attack_started = -10.0
         self.flash_until = 0.0
-        self.hands = {"atk": HandSlot()}            # the one hand this player uses
+        self.fix_count = 0              # frames in a row MediaPipe says this player's hands are swapped
+        self.action = ("", -10.0)       # last move the game recognised (shown next to the hand)
+        self.hands = {"skill": HandSlot(), "main": HandSlot()}   # left hand = skills, right hand = everything else
 
     @property
     def on_ground(self):
@@ -287,10 +342,68 @@ def swap_hand_labels():
     return True
 
 
+class _Pt:
+    __slots__ = ("x", "y", "z")
+
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+
+class _Merged:
+    def __init__(self, hand_landmarks, handedness):
+        self.hand_landmarks = hand_landmarks
+        self.handedness = handedness
+
+
+def merge_results(parts):
+    """parts = [(x0, x1, result)]: results for strips of the camera picture (x0~x1 of its width).
+    Puts every hand back into whole-picture coordinates and drops a hand found twice where the
+    strips overlap (keeps the copy that was farther from a strip edge, i.e. less cut off)."""
+    found = []   # (landmarks, handedness, distance from the strip edge)
+    for x0, x1, res in parts:
+        if res is None or not res.hand_landmarks:
+            continue
+        wf = x1 - x0
+        handed = getattr(res, "handedness", None) or []
+        for i, lm in enumerate(res.hand_landmarks):
+            cx = sum(pt.x for pt in lm) / len(lm)
+            pts = [_Pt(x0 + pt.x * wf, pt.y, pt.z * wf) for pt in lm]
+            found.append((pts, handed[i] if i < len(handed) else [], min(cx, 1.0 - cx) * wf))
+    found.sort(key=lambda h: -h[2])
+    kept, centers = [], []
+    for pts, handed, _ in found:
+        cx = sum(pt.x for pt in pts) / len(pts)
+        cy = sum(pt.y for pt in pts) / len(pts)
+        if any(abs(cx - kx) + abs(cy - ky) < 0.08 for kx, ky in centers):
+            continue                                    # the same hand, seen in both strips
+        kept.append((pts, handed))
+        centers.append((cx, cy))
+    return _Merged([k[0] for k in kept], [k[1] for k in kept])
+
+
+def _side_pid(x):
+    return 1 if SOLO["on"] or x < 0.5 else 2
+
+
+def _roles(pid):
+    """(left hand's job, right hand's job) for this player."""
+    return ("main", "skill") if SWAP_HANDS[pid] else ("skill", "main")
+
+
+def _label_role(hand, pid, min_score):
+    """The job MediaPipe's left/right label points to, or None if not learned / not sure."""
+    known = right_label()
+    if known is None or hand[3] is None or hand[4] < min_score:
+        return None
+    left_role, right_role = _roles(pid)
+    return right_role if hand[3] == known else left_role
+
+
 def assign_hands(result, players, now):
-    """Give each player their RIGHT hand. Returns {(pid, "atk"): (x, y, landmarks), "ignored": [...]}.
-    Left half of the screen = 1P, right half = 2P. A left hand is never used, even when it is the
-    only hand on that side (SWAP_HANDS flips this for a left-handed player)."""
+    """Give each detected hand to a player and a job ("skill" = left hand, "main" = right hand).
+    Returns {(pid, role): (x, y, landmarks), "ignored": [...]}.
+    Hands are followed from the last frame; a new hand goes to the half of the screen it is on
+    (left = 1P), and with two new hands the one more to the left is the left hand."""
     hands = []   # (x, y, landmarks, label, score)
     if result is not None and result.hand_landmarks:
         handed = getattr(result, "handedness", None) or []
@@ -303,45 +416,157 @@ def assign_hands(result, players, now):
                 if label not in ("Left", "Right"):
                     label = None
             hands.append((x, y, lm, label, score))
-    out = {}
-    ignored = []
-    for pid in (1, 2):
-        side = sorted((h for h in hands if (h[0] < 0.5) == (pid == 1)), key=lambda h: h[0])
-        if not side:
+
+    # 1) follow the hands we already know
+    tracks = []      # (pid, role, predicted x, predicted y)
+    for pid, pl in players.items():
+        if SOLO["on"] and pid == 2:
             continue
-        want_right = not SWAP_HANDS[pid]
-        if len(side) >= 2:
-            # both hands up: the one more to the right on screen is the right hand
-            r, l = side[-1], side[0]
-            if r[3] and l[3] and r[3] != l[3]:            # learn which label means "right hand"
-                before = right_label()
-                HAND_LABEL_VOTES[r[3]] += 1
-                if sum(HAND_LABEL_VOTES.values()) > 40:
-                    for k in HAND_LABEL_VOTES:
-                        HAND_LABEL_VOTES[k] //= 2
-                if right_label() != before and right_label() is not None:
-                    save_hand_label()
-            pick = r if want_right else l
+        for role, slot in pl.hands.items():
+            if slot.seen_pos is not None and now - slot.seen_time < TRACK_KEEP:
+                ahead = min(now - slot.seen_time, 0.1)
+                tracks.append((pid, role, slot.seen_pos[0] + slot.track_vel[0] * ahead,
+                               slot.seen_pos[1] + slot.track_vel[1] * ahead))
+
+    def cost(h, tr):
+        pid, role, px, py = tr
+        d = math.hypot(h[0] - px, h[1] - py)
+        gap = now - players[pid].hands[role].seen_time
+        if d > TRACK_MAX_MOVE + 0.5 * min(gap, TRACK_KEEP):
+            return None
+        lr = _label_role(h, pid, 0.7)
+        if lr is not None and lr != role:
+            d += LABEL_PENALTY
+        if _side_pid(h[0]) != pid:
+            d += CROSS_PENALTY
+        return d
+
+    best = [float("inf"), {}]
+    def search(i, used, total, pairs):
+        if total >= best[0]:
+            return
+        if i == len(hands):
+            best[0], best[1] = total, dict(pairs)
+            return
+        for ti, tr in enumerate(tracks):
+            if ti not in used:
+                c = cost(hands[i], tr)
+                if c is not None:
+                    pairs[i] = ti
+                    used.add(ti)
+                    search(i + 1, used, total + c, pairs)
+                    used.discard(ti)
+                    del pairs[i]
+        search(i + 1, used, total + 1.0, pairs)         # or: this hand is new
+    search(0, set(), 0.0, {})
+
+    got = {}          # (pid, role) -> hand tuple
+    followed = set()
+    for hi, ti in best[1].items():
+        pid, role = tracks[ti][0], tracks[ti][1]
+        got[(pid, role)] = hands[hi]
+        followed.add((pid, role))
+
+    # 2) new hands
+    new = sorted((hands[i] for i in range(len(hands)) if i not in best[1]), key=lambda h: h[0])
+    ignored = []
+    for h in new:
+        pid = _side_pid(h[0])
+        left_role, right_role = _roles(pid)
+        free = [r for r in ("skill", "main") if (pid, r) not in got]
+        if not free:
+            ignored.append((h[0], h[1], "extra hand (ignored)"))
+            continue
+        if len(free) == 1:
+            role = free[0]
         else:
-            h = side[0]
-            known = right_label()
-            if known is None or h[3] is None:
-                ok = True                                 # not learned yet: any one hand works
+            mates = [o for o in new if o is not h and _side_pid(o[0]) == pid
+                     and not any(v is o for v in got.values())]
+            lr = _label_role(h, pid, 0.6)
+            if mates:                                   # two new hands: the left one is the left hand
+                role = left_role if h[0] <= mates[0][0] else right_role
+            elif lr is not None:
+                role = lr
             else:
-                ok = (h[3] == known) == want_right
-            if not ok:                                    # label flickered on the hand we were just using
-                last = _last_pick.get(pid)
-                if last and now - last[2] < 0.2 and abs(h[0] - last[0]) + abs(h[1] - last[1]) < 0.12:
-                    ok = True
-            pick = h if ok else None
-        if pick is not None:
-            out[(pid, "atk")] = pick[:3]
-            _last_pick[pid] = (pick[0], pick[1], now)
-        for h in side:
-            if h is not pick:
-                ignored.append((h[0], h[1], "LEFT hand (ignored)" if want_right else "RIGHT hand (ignored)"))
+                slots = players[pid].hands
+                known = {k: s.seen_pos for k, s in slots.items() if s.seen_pos is not None and now - s.seen_time < 1.0}
+                if known:
+                    role = min(known, key=lambda k: (known[k][0] - h[0]) ** 2 + (known[k][1] - h[1]) ** 2)
+                else:
+                    role = right_role                       # a hand on its own: most likely the right hand
+        got[(pid, role)] = h
+
+    # 2b) a hand that only just appeared: its job was a guess. Once both hands are seen, sort them
+    #     by position (the one more to the left on screen is the left hand).
+    for pid, pl in players.items():
+        m, a = got.get((pid, "skill")), got.get((pid, "main"))
+        if m is None or a is None:
+            continue
+        young = any((pid, r) not in followed or now - pl.hands[r].track_start < YOUNG for r in ("skill", "main"))
+        lh, rh = (a, m) if SWAP_HANDS[pid] else (m, a)        # what we think are the left / right hands
+        labels_agree = _label_role(m, pid, 0.8) == "skill" and _label_role(a, pid, 0.8) == "main"
+        if young and lh[0] > rh[0] and not (labels_agree and lh[0] - rh[0] <= HANDS_APART):
+            pl.hands["skill"], pl.hands["main"] = pl.hands["main"], pl.hands["skill"]
+            got[(pid, "skill")], got[(pid, "main")] = a, m
+            followed = {(q, _swap_role(r)) if q == pid else (q, r) for q, r in followed}
+
+    # 3) MediaPipe keeps saying a player's hands are the other way round -> swap them.
+    #    Only when one hand is seen, or the two are close together: when they are clearly apart,
+    #    where they are on screen is more trustworthy than MediaPipe's label.
+    for pid, pl in players.items():
+        m, a = got.get((pid, "skill")), got.get((pid, "main"))
+        wrong = [role for role, h in (("skill", m), ("main", a))
+                 if h is not None and _label_role(h, pid, 0.8) not in (None, role)]
+        if m is not None and a is not None:
+            bad = len(wrong) == 2 and abs(m[0] - a[0]) <= HANDS_APART
+        else:
+            bad = len(wrong) == 1
+        pl.fix_count = pl.fix_count + 1 if bad else 0
+        if pl.fix_count >= FIX_FRAMES:
+            pl.fix_count = 0
+            pl.hands["skill"], pl.hands["main"] = pl.hands["main"], pl.hands["skill"]   # keep each hand's state
+            for role, h in (("skill", a), ("main", m)):
+                if h is None:
+                    got.pop((pid, role), None)
+                else:
+                    got[(pid, role)] = h
+            followed = {(q, _swap_role(r)) if q == pid else (q, r) for q, r in followed}
+
+    # 4) learn MediaPipe's labels when a player's two hands are clearly apart the right way round
+    for pid in players:
+        m, a = got.get((pid, "skill")), got.get((pid, "main"))
+        if m is None or a is None:
+            continue
+        lh, rh = (a, m) if SWAP_HANDS[pid] else (m, a)
+        if rh[0] - lh[0] > HANDS_APART and rh[3] and lh[3] and rh[3] != lh[3]:
+            before = right_label()
+            HAND_LABEL_VOTES[rh[3]] += 1
+            if sum(HAND_LABEL_VOTES.values()) > 40:
+                for k in HAND_LABEL_VOTES:
+                    HAND_LABEL_VOTES[k] //= 2
+            if right_label() != before and right_label() is not None:
+                save_hand_label()
+
+    # 5) remember how fast each followed hand moves
+    out = {}
+    for (pid, role), h in got.items():
+        slot = players[pid].hands[role]
+        dt = now - slot.seen_time
+        if (pid, role) in followed and slot.seen_pos is not None and 0 < dt < 0.3:
+            vx = max(-3.0, min(3.0, (h[0] - slot.seen_pos[0]) / dt))
+            vy = max(-3.0, min(3.0, (h[1] - slot.seen_pos[1]) / dt))
+            slot.track_vel = (0.5 * slot.track_vel[0] + 0.5 * vx, 0.5 * slot.track_vel[1] + 0.5 * vy)
+        else:
+            slot.track_vel = (0.0, 0.0)
+        if (pid, role) not in followed:
+            slot.track_start = now
+        out[(pid, role)] = h[:3]
     out["ignored"] = ignored
     return out
+
+
+def _swap_role(role):
+    return "main" if role == "skill" else "skill"
 
 
 class Game:
@@ -370,53 +595,94 @@ class Game:
 
     # ---------- input ----------
     def handle_player(self, p, hands, now, sens=1.0):
-        """hands = {"atk": (x, y)}: the player's hand in this tracking frame (left out when not seen).
-        main() also sets p.hands["atk"].wrist, .angle and .open_seen from the landmarks."""
-        hs = p.hands["atk"]
-        pos = hands.get("atk")
+        """hands = {"skill": (x, y), "main": (x, y)} from one tracking frame (a hand not seen is left out).
+        main() also sets each slot's .wrist, .angle and .open_seen / .fist_seen from the landmarks."""
+        self.handle_skill_hand(p, hands.get("skill"), now)
+        alive = self.winner is None
+        hs = p.hands["main"]
+        pos = hands.get("main")
         if pos is None:
-            if now - hs.last_time > 0.3:                    # hand gone: forget it and stand up
+            if now - hs.last_time > HAND_LOST_WAIT:         # hand gone for a while: forget it and stand up
                 hs.reset_tracking()
                 p.crouching = False
             return
         hs.seen_pos = pos
         hs.seen_time = now
-        alive = self.winner is None
-        w = hs.wrist if hs.wrist is not None else pos    # walking / jumping / ducking follow the WRIST
+        w = hs.wrist if hs.wrist is not None else pos       # walking / jumping / ducking follow the WRIST
 
         if hs.prev_wrist is not None and now - hs.last_time <= SWIPE_MAX_SECONDS:
-            dtm = max(1e-3, now - hs.last_time)
             dx = (w[0] - hs.prev_wrist[0]) * sens
-            dy = (w[1] - hs.prev_wrist[1]) * sens
-
-            swing = False                                   # flick the wrist = sword slash
-            if hs.angle is not None and hs.prev_angle is not None:
-                turn = abs((hs.angle - hs.prev_angle + 180.0) % 360.0 - 180.0)
-                swing = turn >= WRIST_SWING_DEG and turn / dtm >= WRIST_SWING_SPEED
-
             p.x += int(dx * self.w * MOVE_GAIN)             # left / right = walk
 
-            if p.crouching:                                 # ducking: hand back up = stand
-                p.duck_low = max(p.duck_low, w[1])
-                if w[1] <= p.duck_low - STAND_RISE:
-                    p.crouching = False
-                    p.stood_at = now
-                    hs.last_gesture = now
+        # what the hand did during the last moment (starts fresh after the hand was lost)
+        hist, ahist = hs.pos_hist, hs.ang_hist
+        if hist and now - hist[-1][0] > GESTURE_MAX_GAP:
+            hist.clear()
+            ahist.clear()
+        hist.append((now, w[0], w[1], hand_shape(hs, now)))
+        while now - hist[0][0] > GESTURE_WINDOW:
+            hist.popleft()
+        if hs.angle is not None:
+            ahist.append((now, hs.angle))
+        while ahist and now - ahist[0][0] > SLASH_WINDOW:
+            ahist.popleft()
 
-            if swing:                                       # (a slash right after ducking or jumping is fine)
-                if alive and now - p.attack_started > ATTACK_SECONDS:
-                    hs.last_gesture = now                   # but no jump / duck from the same flick
-                    self.do_slash(p, now)
-            elif not p.crouching and alive and p.on_ground and now - hs.last_gesture > GESTURE_COOLDOWN:
-                palm_ok = (not REQUIRE_OPEN_PALM) or now - hs.open_seen < OPEN_KEEP
-                if palm_ok and abs(dy) > abs(dx) * 1.2:
-                    if -dy >= JUMP_MIN_Y and now - p.stood_at > NO_JUMP_AFTER_STAND:
-                        p.jump_vy = JUMP_RISE_SPEED * self.h          # open palm UP = jump
-                        hs.last_gesture = now
-                    elif dy >= DUCK_MIN_Y:                            # open palm DOWN = duck
-                        p.crouching = True
-                        p.duck_low = w[1]
-                        hs.last_gesture = now
+        settled = now - hs.track_start >= HAND_SETTLE       # just raised into view: no moves yet
+        if not settled:                                     # ...and the raising itself doesn't count later
+            while len(hist) > 1:
+                hist.popleft()
+            while len(ahist) > 1:
+                ahist.popleft()
+        fired = False
+        if p.crouching:                                     # ducking: hand back up = stand
+            p.duck_low = max(p.duck_low, w[1])
+            if w[1] <= p.duck_low - STAND_RISE:
+                p.crouching = False
+                p.stood_at = now
+                hs.last_gesture = now
+                hist.clear()
+                ahist.clear()                               # the rest of this motion is not a slash
+                fired = True
+        elif settled and alive and p.on_ground and now - hs.last_gesture > GESTURE_COOLDOWN and len(hist) >= 2:
+            shapes = [e[3] for e in hist]
+            # lowest / highest point of the last moment (the latest frame there = where the move started)
+            low_y, high_y = max(e[2] for e in hist), min(e[2] for e in hist)
+            low = [e for e in hist if e[2] >= low_y - 0.015][-1]
+            high = [e for e in hist if e[2] <= high_y + 0.015][-1]
+            rise, rise_side = (low[2] - w[1]) * sens, abs(w[0] - low[1]) * sens
+            fall, fall_side = (w[1] - high[2]) * sens, abs(w[0] - high[1]) * sens
+            # hand shape when the move started (the fast part can blur the fingers)
+            not_fist = low[3] != "fist"
+            was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes)
+            if (rise >= JUMP_MIN_Y and rise > rise_side and (not_fist or not REQUIRE_OPEN_PALM)
+                    and now - p.stood_at > NO_JUMP_AFTER_STAND):
+                p.jump_vy = JUMP_RISE_SPEED * self.h        # hand (not a fist) UP = jump
+                hs.last_gesture = now
+                p.action = ("JUMP", now)
+                hist.clear()
+                ahist.clear()                               # the rest of this motion is not a slash
+                fired = True
+            elif fall >= DUCK_MIN_Y and fall > fall_side and (was_fist or not REQUIRE_OPEN_PALM):
+                p.crouching = True                          # FIST DOWN = duck
+                p.duck_low = w[1]
+                hs.last_gesture = now
+                p.action = ("DUCK", now)
+                hist.clear()
+                ahist.clear()                               # the rest of this motion is not a slash
+                fired = True
+
+        # flick the wrist IN PLACE = sword slash (a hand moving up / down a lot is a jump / duck instead)
+        if (not fired and settled and hs.angle is not None and len(ahist) >= 2 and alive
+                and now - p.attack_started > ATTACK_SECONDS):
+            turn = max(abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist)
+            moved = max((math.hypot(w[0] - e[1], w[1] - e[2]) for e in hist if now - e[0] <= SLASH_WINDOW), default=0.0)
+            if turn >= WRIST_SWING_DEG and moved < SLASH_MAX_MOVE:
+                hs.last_gesture = now
+                self.do_slash(p, now)
+                p.action = ("SLASH", now)
+                ahist.clear()
+                hist.clear()
+                hist.append((now, w[0], w[1], hand_shape(hs, now)))
 
         hs.last = pos
         hs.last_time = now
@@ -424,10 +690,22 @@ class Game:
         hs.prev_angle = hs.angle
         hs.prev_angle_time = now
 
+    def handle_skill_hand(self, p, pos, now):
+        """LEFT hand: skills go here later. For now it is only followed (so it never moves the fighter)."""
+        ss = p.hands["skill"]
+        if pos is None:
+            if now - ss.last_time > HAND_LOST_WAIT:
+                ss.reset_tracking()
+            return
+        ss.seen_pos = pos
+        ss.seen_time = now
+        ss.last = pos
+        ss.last_time = now
+
     def expire_hands(self, now):
         for p in self.players.values():
             for slot in p.hands.values():
-                if slot.last is not None and now - slot.last_time > 0.5:
+                if slot.last is not None and now - slot.last_time > HAND_LOST_WAIT + 0.2:
                     slot.reset_tracking()
 
     # ---------- combat ----------
@@ -490,16 +768,24 @@ class Game:
                 for a, b2 in zip(pts, pts[1:]):
                     cv2.line(frame, a, b2, p.accent, max(2, int(3 * s)))
                 if slot.points:
+                    lost = now - slot.seen_time > 0.12          # camera lost it: grey, waiting for it
+                    col = (120, 120, 120) if lost else p.accent
                     for a, b2 in HAND_CONNECTIONS:
-                        cv2.line(frame, slot.points[a], slot.points[b2], p.accent, thin)
+                        cv2.line(frame, slot.points[a], slot.points[b2], col, thin)
                     for pt in slot.points:
                         cv2.circle(frame, pt, max(2, int(3 * s / 1.5)), (240, 240, 240), -1)
                     lx, ly = slot.points[0]
-                    label = f"{p.pid}P"
-                    if REQUIRE_OPEN_PALM:
-                        label += " (open)" if now - slot.open_seen < OPEN_KEEP else " (closed)"
+                    label = f"{p.pid}P {'SKILL (later)' if role == 'skill' else 'HAND'}"
+                    if lost:
+                        label += " (lost)"
+                    elif REQUIRE_OPEN_PALM and role == "main":
+                        shape = hand_shape(slot, now)
+                        label += " (open)" if shape == "open" else " (fist)" if shape == "fist" else ""
                     cv2.putText(frame, label, (lx - int(30 * s), ly + int(28 * s)),
-                                cv2.FONT_HERSHEY_SIMPLEX, .5 * s, p.accent, thin)
+                                cv2.FONT_HERSHEY_SIMPLEX, .5 * s, col, thin)
+                    if role == "main" and now - p.action[1] < 0.5:   # the move the game just saw
+                        cv2.putText(frame, p.action[0], (lx - int(30 * s), ly + int(52 * s)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .6 * s, (255, 255, 255), max(1, int(2 * s)))
         for f in self.floaters:
             age = now - f["t"]
             size = .7 * s
@@ -532,8 +818,8 @@ class Game:
         (tw, _), _ = cv2.getTextSize("VS", font, .9 * s, max(2, int(2 * s)))
         cv2.putText(frame, "VS", (w // 2 - tw // 2, top + bar_h), font, .9 * s, (230, 220, 245), max(2, int(2 * s)))
         hints = [
-            "RIGHT hand only: move L/R = walk  |  palm OPEN UP = jump  |  palm OPEN DOWN = duck",
-            "flick the WRIST = sword slash   (ducking dodges the slash, bring the hand up to stand)",
+            "RIGHT hand: move L/R = walk  |  palm OPEN UP = jump  |  FIST DOWN = duck",
+            "flick the WRIST = sword slash   (ducking dodges it)   |   LEFT hand: skills (coming later)",
         ]
         y = int(88 * s)
         for line in hints:
@@ -565,20 +851,19 @@ def main() -> None:
 
     model_path = ensure_model()
     result_lock = threading.Lock()
-    latest_result = None
-    latest_time = 0.0
-    result_sequence = 0
+    part_results = {}       # strip index -> (result, time it arrived)
+    part_counts = {}        # strip index -> how many results arrived
 
-    def on_result(result, _image, _timestamp):
-        nonlocal latest_result, latest_time, result_sequence
-        with result_lock:
-            latest_result = result
-            latest_time = time.monotonic()
-            result_sequence += 1
+    def make_callback(index):
+        def on_result(result, _image, _timestamp):
+            with result_lock:
+                part_results[index] = (result, time.monotonic())
+                part_counts[index] = part_counts.get(index, 0) + 1
+        return on_result
 
     vision = mp.tasks.vision
-    # Four hands from two people farther away: start at a higher inference resolution.
-    settings = {"detection": 0.50, "presence": 0.45, "tracking": 0.40, "resolution": 520, "sensitivity": 1.0}
+    # Four hands from two people farther away: use the full camera picture, easier detection.
+    settings = {"detection": 0.40, "presence": 0.35, "tracking": 0.35, "resolution": 640, "sensitivity": 1.0}
     settings_visible = False
     active_slider = None
     settings_dirty = False
@@ -659,8 +944,6 @@ def main() -> None:
             cv2.rectangle(frame, (knob_x - knob, row_y - knob), (knob_x + knob, row_y + knob), (255, 245, 190), -1)
 
     load_hand_label()
-    learned_before = right_label()
-    learned_msg_until = 0.0
     # DirectShow opens most webcams on Windows (the default sometimes fails and the game closes at once)
     camera = cv2.VideoCapture(0, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(0)
     if not camera.isOpened():
@@ -671,8 +954,11 @@ def main() -> None:
     if not camera.isOpened():
         raise RuntimeError("Could not open the camera.")
 
-    last_sequence = 0
     ignored_hands = []
+    result = None
+    last_counts = {}
+    last_process = 0.0
+    tracker_fps = 0.0
     brightness = 128.0
     previous_time = time.monotonic()
 
@@ -683,16 +969,23 @@ def main() -> None:
         while True:
             resolution = settings["resolution"]
             inference_size = (resolution, resolution * 3 // 4)
-            options = vision.HandLandmarkerOptions(
-                base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
-                running_mode=vision.RunningMode.LIVE_STREAM,
-                result_callback=on_result,
-                num_hands=4,                                    # two players x two hands
-                min_hand_detection_confidence=settings["detection"],
-                min_hand_presence_confidence=settings["presence"],
-                min_tracking_confidence=settings["tracking"],
-            )
-            landmarker = vision.HandLandmarker.create_from_options(options)
+            if SPLIT_VIEW and not SOLO["on"]:            # left / right half of the picture, overlapping
+                half = SPLIT_OVERLAP / 2
+                strips = [(0.0, 0.5 + half, 3), (0.5 - half, 1.0, 3)]
+            else:
+                strips = [(0.0, 1.0, 2 if SOLO["on"] else 4)]
+            landmarkers = []
+            for index, (x0, x1, max_hands) in enumerate(strips):
+                options = vision.HandLandmarkerOptions(
+                    base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
+                    running_mode=vision.RunningMode.LIVE_STREAM,
+                    result_callback=make_callback(index),
+                    num_hands=max_hands,
+                    min_hand_detection_confidence=settings["detection"],
+                    min_hand_presence_confidence=settings["presence"],
+                    min_tracking_confidence=settings["tracking"],
+                )
+                landmarkers.append((x0, x1, vision.HandLandmarker.create_from_options(options)))
             restart_tracking = False
             try:
                 while True:
@@ -706,23 +999,31 @@ def main() -> None:
                     small = cv2.resize(camera_frame, inference_size, interpolation=cv2.INTER_AREA)
                     brightness = 0.9 * brightness + 0.1 * float(small.mean())
                     rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-                    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                    landmarker.detect_async(image, time.monotonic_ns() // 1_000_000)
+                    stamp = time.monotonic_ns() // 1_000_000
+                    for x0, x1, landmarker in landmarkers:
+                        strip = np.ascontiguousarray(rgb[:, int(x0 * rgb.shape[1]):int(x1 * rgb.shape[1])])
+                        landmarker.detect_async(mp.Image(image_format=mp.ImageFormat.SRGB, data=strip), stamp)
 
                     with result_lock:
-                        result = latest_result
-                        result_age = now - latest_time
-                        sequence = result_sequence
-                    if result_age > 0.5:
+                        snapshot = dict(part_results)
+                        counts_now = dict(part_counts)
+                    new_parts = [k for k in counts_now if counts_now[k] != last_counts.get(k, 0)]
+                    if not any(now - r[1] <= 0.5 for r in snapshot.values()):
                         result = None
-
-                    if sequence != last_sequence:
-                        last_sequence = sequence
+                    # use the hands once every strip has a new answer (or it took too long)
+                    if new_parts and (len(new_parts) >= len(landmarkers) or now - last_process >= 0.06):
+                        last_counts = counts_now
+                        if last_process:
+                            tracker_fps = 0.8 * tracker_fps + 0.2 / max(1e-3, now - last_process)
+                        last_process = now
+                        usable = [(x0, x1, snapshot[k][0]) for k, (x0, x1, _) in enumerate(landmarkers)
+                                  if k in snapshot and now - snapshot[k][1] <= 0.5]
+                        result = merge_results(usable) if usable else None
                         assigned = assign_hands(result, game.players, now)
                         ignored_hands = assigned["ignored"]
                         for pid, p in game.players.items():
                             hands = {}
-                            for role in ("atk",):
+                            for role in ("skill", "main"):
                                 hit = assigned.get((pid, role))
                                 if hit is None:
                                     continue
@@ -732,6 +1033,8 @@ def main() -> None:
                                 slot.trail.append((int(x * width), int(y * height)))
                                 if hand_is_open(lm):
                                     slot.open_seen = now
+                                elif hand_is_fist(lm):
+                                    slot.fist_seen = now
                                 slot.wrist = (1.0 - lm[0].x, lm[0].y)
                                 slot.angle = hand_angle(lm)
                                 hands[role] = (x, y)
@@ -754,30 +1057,27 @@ def main() -> None:
                                     .6 * scale, (80, 80, 255), max(1, int(2 * scale)))
 
                     hud_y = height - int(18 * scale)
-                    counts = [sum(1 for sl in p.hands.values() if sl.points) for p in (game.p1, game.p2)]
-                    status = f"1P HAND {'OK' if counts[0] else '--'}    2P HAND {'OK' if counts[1] else '--'}"
-                    all_ok = counts == [1, 1]
-                    if not all_ok:
-                        status += "    (stand side by side, raise your RIGHT hand)"
-                    learned = right_label()
-                    if learned != learned_before:
-                        if learned is not None:
-                            learned_msg_until = now + 2.5
-                        learned_before = learned
-                    if now < learned_msg_until:
-                        tip, tip_color = "RIGHT HAND LEARNED - the left hand is ignored now", (125, 245, 165)
-                    elif learned is None:
-                        tip, tip_color = "raise BOTH hands for 1 second so the game learns which is your right hand", (90, 210, 250)
-                    elif not all_ok and result is not None and ignored_hands:
-                        tip, tip_color = "your right hand says LEFT? press H", (90, 210, 250)
+                    counts = [1 if p.hands["main"].points else 0 for p in (game.p1, game.p2)]
+                    seen = len(result.hand_landmarks) if result is not None else 0
+                    tracker = f"    camera sees {seen} hand{'s' if seen != 1 else ''}, {tracker_fps:.0f} fps"
+                    if SOLO["on"]:
+                        status = f"SOLO TEST (every hand = 1P)    1P RIGHT HAND {'OK' if counts[0] else '--'}"
+                        all_ok = counts[0] == 1
                     else:
-                        tip = ""
-                    if tip:
-                        cv2.putText(frame, tip, (int(30 * scale), hud_y - int(24 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
-                                    .5 * scale, tip_color, max(1, int(scale)))
+                        status = f"1P RIGHT HAND {'OK' if counts[0] else '--'}    2P RIGHT HAND {'OK' if counts[1] else '--'}"
+                        all_ok = counts == [1, 1]
+                    hint = ""                                   # hint on its own line above
+                    if not all_ok:
+                        hint = "raise your RIGHT hand" + ("" if SOLO["on"] else ", stand side by side   (testing alone? press 1)")
+                    elif right_label() is None:
+                        hint = "raise BOTH hands once, so the game learns which is your left hand (then it never moves you)"
+                    if hint:
+                        cv2.putText(frame, hint, (int(30 * scale), hud_y - int(24 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .5 * scale, (90, 210, 250), max(1, int(scale)))
+                    status += tracker
                     cv2.putText(frame, status, (int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX, .5 * scale,
                                 (125, 245, 165) if all_ok else (120, 170, 250), max(1, int(scale)))
-                    keys = "H: SWAP L/R HAND  S: SLIDERS  R: RESTART  Q/ESC: QUIT"
+                    keys = "1: SOLO TEST  S: SLIDERS  R: RESTART  Q/ESC: QUIT"
                     (tw, _), _ = cv2.getTextSize(keys, cv2.FONT_HERSHEY_SIMPLEX, .45 * scale, max(1, int(scale)))
                     cv2.putText(frame, keys, (width - tw - int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX,
                                 .45 * scale, (215, 210, 225), max(1, int(scale)))
@@ -791,8 +1091,13 @@ def main() -> None:
                         settings_visible = not settings_visible
                     if key in (ord("r"), ord("R")):
                         game.reset()
-                    if key in (ord("h"), ord("H")):
-                        swap_hand_labels()
+                    if key == ord("1"):                         # solo test on / off (restarts the hand finder)
+                        SOLO["on"] = not SOLO["on"]
+                        for slot in game.p2.hands.values():
+                            slot.seen_pos = None
+                            slot.reset_tracking()
+                        restart_tracking = True
+                        break
                     if settings_dirty:
                         settings_dirty = False
                         if tracker_settings_dirty:
@@ -805,11 +1110,13 @@ def main() -> None:
                     if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                         break
             finally:
-                landmarker.close()
+                for _, _, landmarker in landmarkers:
+                    landmarker.close()
                 with result_lock:
-                    latest_result = None
-                    latest_time = 0.0
-                    result_sequence += 1
+                    part_results.clear()
+                    part_counts.clear()
+                last_counts = {}
+                result = None
             if not restart_tracking:
                 break
     finally:
