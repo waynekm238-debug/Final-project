@@ -25,7 +25,10 @@ RIGHT hand (does everything)
 LEFT hand
   skills - not added yet. The game already follows it, so it never moves your fighter.
 
-Keys: S sliders, R restart, Q / Esc quit.
+Background: put a picture called background.png in the same folder and the game uses it
+(its floor at about 82 % of the height, where the fighters stand).
+
+Keys: Esc how to play, S sliders, R restart, Q quit.
 """
 
 import ctypes
@@ -144,6 +147,9 @@ def ensure_model() -> Path:
 
 
 def make_background(width: int, height: int):
+    custom = load_custom_background(width, height)     # background.png next to this file, if there is one
+    if custom is not None:
+        return custom
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     for i in range(24):
         y0, y1 = i * height // 24, (i + 1) * height // 24
@@ -1196,6 +1202,268 @@ def choose_mode():
     return "host", None
 
 
+
+# =========================== how-to-play screen (Esc) ===========================
+HELP_FONTS = (                      # (file, which face inside it); the first one that exists is used
+    ("C:/Windows/Fonts/msjhbd.ttc", 0), ("C:/Windows/Fonts/msjh.ttc", 0),       # Microsoft JhengHei (Windows)
+    ("C:/Windows/Fonts/mingliu.ttc", 0), ("C:/Windows/Fonts/msyh.ttc", 0),
+    ("/System/Library/Fonts/PingFang.ttc", 2), ("/System/Library/Fonts/STHeiti Medium.ttc", 0),   # macOS
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 3),                 # Linux (Noto Sans CJK TC)
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 3),
+)
+_help_cache = {}
+
+
+def _help_texts(pid, zh):
+    """pid 1 / 2 = 'you are this player' (online), 0 = both players on one computer."""
+    if zh:
+        if pid == 1:
+            who = "你是 1P（黃色，在左邊）"
+            fwd = "手往右 = 前進（靠近對手），手往左 = 後退"
+        elif pid == 2:
+            who = "你是 2P（藍色，在右邊）"
+            fwd = "手往左 = 前進（靠近對手），手往右 = 後退"
+        else:
+            who = "1P = 站左邊的人（黃色）      2P = 站右邊的人（藍色）"
+            fwd = "1P 手往右 = 前進；2P 手往左 = 前進（往對手的方向就是前進）"
+        return {
+            "title": "怎麼玩", "keys": "ESC 關閉說明      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
+            "cards": [
+                ("前進 / 後退", "walk", "右手左右移動就會走路。" + fwd),
+                ("跳", "jump", "張開手掌（不是握拳）往上揮。"),
+                ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。蹲下可以閃過普通揮劍。"),
+                ("揮劍", "slash", "手腕在原地快速轉一下，像在揮劍。傷害 8。"),
+                ("跳劈", "jumpslash", "往上跳的同時甩手腕，或跳起來後在空中甩。蹲下閃不掉！傷害 12。"),
+                ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著的時候甩。只有跳起來才閃得掉。傷害 8。"),
+                ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
+                ("左手", "skill", "之後放技能。現在左手舉起來也不會控制角色。"),
+            ],
+            "rules": "克制：普通揮劍 → 對手蹲下就閃過      跳劈 → 蹲下閃不掉      蹲劈 → 只有跳起來閃得掉",
+            "tips": "小技巧：站近一點讓手大一點 · 手掌朝鏡頭 · 光線打在正面 · 畫面下方會顯示鏡頭看到幾隻手",
+        }
+    if pid == 1:
+        who, fwd = "You are 1P (yellow, on the left)", "Hand RIGHT = forward (toward the enemy), hand LEFT = back."
+    elif pid == 2:
+        who, fwd = "You are 2P (blue, on the right)", "Hand LEFT = forward (toward the enemy), hand RIGHT = back."
+    else:
+        who, fwd = "1P = person on the left (yellow)    2P = person on the right (blue)", "Toward the enemy = forward."
+    return {
+        "title": "HOW TO PLAY", "keys": "ESC close    R restart    S tracking settings    Q quit", "who": who,
+        "cards": [
+            ("FORWARD / BACK", "walk", "Move the right hand left / right to walk. " + fwd),
+            ("JUMP", "jump", "Open hand (not a fist), move it UP."),
+            ("DUCK", "duck", "Fist, push it DOWN. Hand back up = stand. Ducking dodges a normal slash."),
+            ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
+            ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
+            ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
+            ("HAND BACK TO THE MIDDLE", "reset", "Open hand moving down / fist moving up do nothing."),
+            ("LEFT HAND", "skill", "Skills later. For now it never moves your fighter."),
+        ],
+        "rules": "Normal slash: ducking dodges it    Jump slash: ducking can't dodge    Low slash: only jumping dodges",
+        "tips": "Tips: stand close, palm toward the camera, light on your face, check 'camera sees N hands' at the bottom",
+    }
+
+
+def _help_font(size):
+    from PIL import ImageFont
+    for path, index in HELP_FONTS:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size, index=index), True
+            except OSError:
+                continue
+    try:
+        return ImageFont.load_default(size=size), False          # Pillow 10.1+: no Chinese, English is used
+    except TypeError:
+        return ImageFont.load_default(), False
+
+
+def _draw_icon(d, kind, cx, cy, u, accent):
+    """Little pictures for the help cards (u = size unit)."""
+    white, grey = (240, 240, 250), (130, 130, 150)
+
+    def hand(x, y, col, fist=False):
+        if fist:
+            d.rounded_rectangle((x - 30 * u, y - 26 * u, x + 30 * u, y + 30 * u), radius=14 * u, fill=col)
+            for k in range(3):
+                kx = x - 15 * u + k * 15 * u
+                d.line((kx, y - 24 * u, kx, y - 6 * u), fill=(60, 50, 90), width=max(1, int(3 * u)))
+            d.rounded_rectangle((x - 34 * u, y - 2 * u, x + 6 * u, y + 12 * u), radius=7 * u, fill=col, outline=(60, 50, 90),
+                                width=max(1, int(2 * u)))
+        else:
+            d.rounded_rectangle((x - 26 * u, y - 10 * u, x + 26 * u, y + 34 * u), radius=12 * u, fill=col)
+            for k, h in enumerate((44, 52, 48, 38)):
+                fx = x - 22 * u + k * 14.5 * u
+                d.rounded_rectangle((fx, y - h * u, fx + 11 * u, y), radius=5 * u, fill=col)
+            d.rounded_rectangle((x - 46 * u, y + 2 * u, x - 18 * u, y + 14 * u), radius=6 * u, fill=col)
+
+    def arrow(x0, y0, x1, y1, col):
+        w = max(2, int(6 * u))
+        d.line((x0, y0, x1, y1), fill=col, width=w)
+        ang = math.atan2(y1 - y0, x1 - x0)
+        h = 16 * u
+        d.polygon([(x1, y1), (x1 - h * math.cos(ang - 0.5), y1 - h * math.sin(ang - 0.5)),
+                   (x1 - h * math.cos(ang + 0.5), y1 - h * math.sin(ang + 0.5))], fill=col)
+
+    def flick(x, y, col):
+        r = 42 * u
+        d.arc((x - r, y - r, x + r, y + r), start=200, end=330, fill=col, width=max(2, int(6 * u)))
+        ex, ey = x + r * math.cos(math.radians(330)), y + r * math.sin(math.radians(330))
+        arrow(ex - 10 * u, ey - 10 * u, ex + 2 * u, ey + 4 * u, col)
+
+    if kind == "walk":
+        hand(cx, cy - 6 * u, white)
+        arrow(cx - 20 * u, cy + 48 * u, cx - 80 * u, cy + 48 * u, accent)
+        arrow(cx + 20 * u, cy + 48 * u, cx + 80 * u, cy + 48 * u, accent)
+    elif kind == "jump":
+        hand(cx - 20 * u, cy + 10 * u, white)
+        arrow(cx + 50 * u, cy + 40 * u, cx + 50 * u, cy - 50 * u, accent)
+    elif kind == "duck":
+        hand(cx - 20 * u, cy, white, fist=True)
+        arrow(cx + 50 * u, cy - 40 * u, cx + 50 * u, cy + 50 * u, accent)
+    elif kind == "slash":
+        hand(cx, cy + 14 * u, white)
+        flick(cx, cy - 4 * u, accent)
+    elif kind == "jumpslash":
+        hand(cx - 26 * u, cy + 18 * u, white)
+        flick(cx - 26 * u, cy, accent)
+        arrow(cx + 56 * u, cy + 40 * u, cx + 56 * u, cy - 50 * u, accent)
+    elif kind == "lowslash":
+        hand(cx - 26 * u, cy + 6 * u, white, fist=True)
+        flick(cx - 26 * u, cy - 4 * u, accent)
+        arrow(cx + 56 * u, cy - 40 * u, cx + 56 * u, cy + 50 * u, accent)
+    elif kind == "reset":
+        hand(cx - 50 * u, cy + 4 * u, grey)
+        arrow(cx - 10 * u, cy - 30 * u, cx - 10 * u, cy + 40 * u, grey)
+        hand(cx + 34 * u, cy + 4 * u, grey, fist=True)
+        arrow(cx + 74 * u, cy + 40 * u, cx + 74 * u, cy - 30 * u, grey)
+    elif kind == "skill":
+        hand(cx, cy + 4 * u, grey)
+        d.text((cx + 34 * u, cy - 56 * u), "?", fill=grey, font=_help_font(int(46 * u))[0])
+
+
+def _wrap(d, text, font, width):
+    """Break a line to fit the width (works for Chinese, which has no spaces, and English)."""
+    lines, cur = [], ""
+    tokens = list(text) if any("\u4e00" <= ch <= "\u9fff" for ch in text) else text.replace(" ", " \0").split("\0")
+    no_start, no_end = "。，、；：！？）)」.,!?:;", "（(「"
+    for tok in tokens:
+        if d.textlength(cur + tok, font=font) <= width or not cur or tok in no_start:
+            cur += tok                                  # (punctuation stays at the end of the line)
+        else:
+            carry = ""
+            while cur and cur[-1] in no_end:            # an opening bracket moves to the next line
+                carry, cur = cur[-1] + carry, cur[:-1]
+            lines.append(cur.rstrip())
+            cur = carry + tok.lstrip()
+    if cur:
+        lines.append(cur.rstrip())
+    return lines
+
+
+def build_help(width, height, pid):
+    """The whole how-to-play screen as one picture (made once, then reused every frame)."""
+    key = (width, height, pid)
+    if key in _help_cache:
+        return _help_cache[key]
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        _help_cache[key] = None
+        return None
+    u = min(width / 1920, height / 1080) * 1.0
+    big, zh = _help_font(int(64 * u))
+    mid = _help_font(int(30 * u))[0]
+    small = _help_font(int(22 * u))[0]
+    t = _help_texts(pid, zh)
+    accent = {1: (255, 220, 65), 2: (60, 170, 255)}.get(pid, (255, 220, 65))
+    img = Image.new("RGB", (width, height), (16, 12, 30))
+    d = ImageDraw.Draw(img)
+
+    def center(text, y, font, col):
+        d.text(((width - d.textlength(text, font=font)) / 2, y), text, font=font, fill=col)
+
+    center(t["title"], 34 * u, big, (255, 255, 255))
+    center(t["who"], 118 * u, mid, accent)
+    center(t["keys"], 162 * u, small, (190, 190, 215))
+
+    cols, rows = 4, 2
+    margin, gap = 60 * u, 24 * u
+    top = 214 * u
+    card_w = (width - 2 * margin - (cols - 1) * gap) / cols
+    card_h = (height - top - 150 * u - (rows - 1) * gap) / rows
+    for i, (title, icon, desc) in enumerate(t["cards"]):
+        x0 = margin + (i % cols) * (card_w + gap)
+        y0 = top + (i // cols) * (card_h + gap)
+        dim = icon in ("reset", "skill")
+        d.rounded_rectangle((x0, y0, x0 + card_w, y0 + card_h), radius=18 * u,
+                            fill=(30, 25, 52) if dim else (40, 33, 70), outline=(85, 72, 140), width=max(1, int(2 * u)))
+        _draw_icon(d, icon, x0 + card_w / 2, y0 + 92 * u, u, accent)
+        ty = y0 + 168 * u
+        d.text((x0 + 22 * u, ty), title, font=mid, fill=(170, 170, 190) if dim else accent)
+        ty += 44 * u
+        for line in _wrap(d, desc, small, card_w - 44 * u):
+            if ty > y0 + card_h - 28 * u:
+                break
+            d.text((x0 + 22 * u, ty), line, font=small, fill=(225, 225, 240))
+            ty += 31 * u
+
+    center(t["rules"], height - 120 * u, mid, (255, 255, 255))
+    center(t["tips"], height - 66 * u, small, (180, 180, 205))
+    pic = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+    _help_cache[key] = pic
+    return pic
+
+
+def draw_help(frame, pid):
+    """Show the how-to-play screen over the game (the game keeps going faintly behind it)."""
+    pic = build_help(frame.shape[1], frame.shape[0], pid)
+    if pic is None:                                   # no Pillow: a short English list instead
+        frame[:] = (frame * 0.15).astype(frame.dtype)
+        lines = ["HOW TO PLAY  (ESC to close)", "Right hand: move left/right = walk (toward the enemy = forward)",
+                 "Open hand UP = jump     Fist DOWN = duck     Flick the wrist = slash",
+                 "Jump + flick = JUMP SLASH (ducking can't dodge)   Duck + flick = LOW SLASH (only jumping dodges)",
+                 "Open hand down / fist up = nothing (move your hand back)     Left hand: skills later"]
+        s = frame.shape[0] / 720
+        for i, line in enumerate(lines):
+            cv2.putText(frame, line, (int(40 * s), int((120 + 60 * i) * s)), cv2.FONT_HERSHEY_SIMPLEX, .7 * s,
+                        (255, 255, 255), max(1, int(2 * s)))
+        return
+    frame[:] = pic
+
+
+# ================================ background ================================
+# Put a picture called background.png (or .jpg) in the same folder as this file and the game uses it.
+# Its floor should be at about 82 % of the height (where the fighters stand).
+BACKGROUND_FILES = ("background.png", "background.jpg", "background.jpeg", "background.webp")
+BACKGROUND_DIM = 0.80       # the picture is darkened a bit so the fighters stand out (1.0 = as it is)
+
+
+def load_custom_background(width, height):
+    try:
+        folder = Path(__file__).resolve().parent
+    except NameError:
+        return None
+    for name in BACKGROUND_FILES:
+        path = folder / name
+        if not path.exists():
+            continue
+        # np.fromfile + imdecode: works even if the folder name has Chinese in it (cv2.imread doesn't)
+        img = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        ih, iw = img.shape[:2]
+        k = max(width / iw, height / ih)                  # fill the screen, cut off what sticks out
+        img = cv2.resize(img, (max(width, int(round(iw * k))), max(height, int(round(ih * k)))),
+                         interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        ih, iw = img.shape[:2]
+        x0 = (iw - width) // 2
+        y0 = min(ih - height, max(0, int(ih * 0.82 - height * 0.82)))   # keep its floor where the fighters stand
+        img = img[y0:y0 + height, x0:x0 + width]
+        return np.ascontiguousarray((img.astype(np.float32) * BACKGROUND_DIM).astype(np.uint8))
+    return None
+
+
 def main() -> None:
     mode, host_ip = choose_mode()
     hosting = mode == "host"
@@ -1345,6 +1613,9 @@ def main() -> None:
     tracker_fps = 0.0
     brightness = 128.0
     previous_time = time.monotonic()
+    help_open = False
+    opened_at = time.monotonic()
+    build_help(width, height, me.pid)                   # make the help screen now, so Esc opens it at once
 
     try:
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
@@ -1467,15 +1738,21 @@ def main() -> None:
                     ok_hand = me.hands["main"].points is not None
                     put(f"RIGHT HAND {'OK' if ok_hand else '--'}    camera sees {seen} hand{'s' if seen != 1 else ''}, {tracker_fps:.0f} fps",
                         hud_y, (125, 245, 165) if ok_hand else (120, 170, 250))
-                    keys = "S: SLIDERS  R: RESTART  Q/ESC: QUIT"
+                    keys = "ESC: HOW TO PLAY  S: SLIDERS  R: RESTART  Q: QUIT"
                     (tw, _), _ = cv2.getTextSize(keys, cv2.FONT_HERSHEY_SIMPLEX, .45 * scale, max(1, int(scale)))
                     cv2.putText(frame, keys, (width - tw - int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX,
                                 .45 * scale, (215, 210, 225), max(1, int(scale)))
+                    if not help_open and now - opened_at < 12:
+                        put("press ESC to see how to play", hud_y - int(72 * scale), (255, 255, 255))
                     draw_settings(frame)
+                    if help_open:
+                        draw_help(frame, me.pid)
                     cv2.imshow(WINDOW, frame)
 
                     key = cv2.waitKey(1) & 0xFF
-                    if key in (ord("q"), 27):
+                    if key == 27:                               # Esc: how-to-play screen on / off
+                        help_open = not help_open
+                    if key in (ord("q"), ord("Q")):
                         quit_game = True
                         break
                     if key in (ord("s"), ord("S")):
@@ -1511,4 +1788,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
