@@ -123,7 +123,11 @@ SLASH_DMG = 8               # normal slash (ducking dodges it)
 JUMP_SLASH_DMG = 12         # jump + slash: chops from above, ducking does NOT dodge it
 LOW_SLASH_DMG = 8           # duck + slash: sweeps the legs, only jumping dodges it
 LOW_DODGE_HEIGHT = 0.06     # in the air higher than this (part of the screen height) -> the low slash misses
-COMBO_TURN_DEG = 40         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
+COMBO_TURN_DEG = 35         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
+COMBO_GRACE = 0.3           # after a jump / duck starts, a flick that finishes within this time still makes the combo
+COMBO_WAIT = 0.15           # flick while the hand starts moving up / down: wait this long to see if it's a combo
+COMBO_START_MOVE = 0.025    # ...that is, when the hand has already moved this much up / down
+UPGRADE_WINDOW = 0.2        # a normal slash this recent turns into a jump slash / low slash if you jump / duck now
 ATTACK_SECONDS = 0.42       # time between slashes (was 0.55)
 SLASH_REACH = 230           # pixels at 480p, scaled with the screen
 KNOCKBACK = 40
@@ -296,6 +300,8 @@ class HandSlot:
         self.track_start = -10.0        # when this hand appeared
         self.pos_hist = deque()         # (time, wrist x, wrist y, hand shape) of the last moment
         self.ang_hist = deque()         # (time, palm angle) of the last moment
+        self.pending_slash = None       # time a flick was seen while a jump / duck may be starting
+        self.combo_until = -10.0        # until then, finishing the flick still makes a jump slash / low slash
 
 
 class Player:
@@ -317,6 +323,7 @@ class Player:
         self.stood_at = -10.0
         self.attack_started = -10.0
         self.attack_kind = "normal"     # "normal", "jump" (jump slash) or "low" (low slash)
+        self.slash_result = ""          # what the last slash did: "hit", "dodged" or "miss"
         self.flash_until = 0.0
         self.fix_count = 0              # frames in a row MediaPipe says this player's hands are swapped
         self.action = ("", -10.0)       # last move the game recognised (shown next to the hand)
@@ -666,13 +673,42 @@ class Game:
                 hist.popleft()
             while len(ahist) > 1:
                 ahist.popleft()
+        turn = max((abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist), default=0.0) \
+            if hs.angle is not None else 0.0                 # how far the wrist turned in the last moment
+        moved = max((abs(w[1] - e[2]) for e in hist if now - e[0] <= SLASH_WINDOW), default=0.0)
+        ready = alive and now - p.attack_started > ATTACK_SECONDS
+
+        def slash():
+            self.do_slash(p, now)                           # in the air / ducking -> jump slash / low slash
+            p.action = ({"jump": "JUMP SLASH", "low": "LOW SLASH"}.get(p.attack_kind, "SLASH"), now)
+            hs.pending_slash = None
+            ahist.clear()
+            hist.clear()
+            hist.append((now, w[0], w[1], hand_shape(hs, now)))
+
+        def combo_or_wait(kind):
+            """A jump / duck just started: add the slash if the flick is there (or was just used)."""
+            if ready and (turn >= COMBO_TURN_DEG or hs.pending_slash is not None):
+                self.do_slash(p, now)
+                p.action = ("JUMP SLASH" if kind == "jump" else "LOW SLASH", now)
+                ahist.clear()
+            elif p.attack_kind == "normal" and now - p.attack_started <= UPGRADE_WINDOW:
+                self.upgrade_slash(p, kind, now)            # flicked a moment too early: still counts
+                p.action = ("JUMP SLASH" if kind == "jump" else "LOW SLASH", now)
+                ahist.clear()
+            else:
+                hs.combo_until = now + COMBO_GRACE          # the flick can still finish in a moment
+            hs.pending_slash = None
+
         fired = False
+        starting = False                                    # the hand is starting a jump / duck move
         if p.crouching:                                     # ducking: hand back up = stand
             p.duck_low = max(p.duck_low, w[1])
             if w[1] <= p.duck_low - STAND_RISE:
                 p.crouching = False
                 p.stood_at = now
                 hs.last_gesture = now
+                hs.pending_slash = None
                 hist.clear()
                 ahist.clear()                               # the rest of this motion is not a slash
                 fired = True
@@ -685,47 +721,42 @@ class Game:
             rise, rise_side = (low[2] - w[1]) * sens, abs(w[0] - low[1]) * sens
             fall, fall_side = (w[1] - high[2]) * sens, abs(w[0] - high[1]) * sens
             # hand shape when the move started (the fast part can blur the fingers)
-            not_fist = low[3] != "fist"
-            was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes)
-            # did the wrist also turn a lot during this move? -> jump slash / low slash
-            turned = max((abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist), default=0.0) \
-                if hs.angle is not None else 0.0
-            combo = turned >= COMBO_TURN_DEG and now - p.attack_started > ATTACK_SECONDS
-            if (rise >= JUMP_MIN_Y and rise > rise_side and (not_fist or not REQUIRE_OPEN_PALM)
-                    and now - p.stood_at > NO_JUMP_AFTER_STAND):
+            not_fist = low[3] != "fist" or not REQUIRE_OPEN_PALM
+            was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes) or not REQUIRE_OPEN_PALM
+            if rise >= JUMP_MIN_Y and rise > rise_side and not_fist and now - p.stood_at > NO_JUMP_AFTER_STAND:
                 p.jump_vy = JUMP_RISE_SPEED * self.h        # hand (not a fist) UP = jump
                 hs.last_gesture = now
                 p.action = ("JUMP", now)
-                if combo:
-                    self.do_slash(p, now)                   # in the air now -> JUMP SLASH
-                    p.action = ("JUMP SLASH", now)
+                combo_or_wait("jump")                       # + flick = JUMP SLASH
                 hist.clear()
-                ahist.clear()                               # the rest of this motion is not another slash
                 fired = True
-            elif fall >= DUCK_MIN_Y and fall > fall_side and (was_fist or not REQUIRE_OPEN_PALM):
+            elif fall >= DUCK_MIN_Y and fall > fall_side and was_fist:
                 p.crouching = True                          # FIST DOWN = duck
                 p.duck_low = w[1]
                 hs.last_gesture = now
                 p.action = ("DUCK", now)
-                if combo:
-                    self.do_slash(p, now)                   # ducking now -> LOW SLASH
-                    p.action = ("LOW SLASH", now)
+                combo_or_wait("low")                        # + flick = LOW SLASH
                 hist.clear()
-                ahist.clear()                               # the rest of this motion is not another slash
                 fired = True
+            else:
+                starting = ((rise >= COMBO_START_MOVE and rise > rise_side and not_fist)
+                            or (fall >= COMBO_START_MOVE and fall > fall_side and was_fist))
 
-        # flick the wrist IN PLACE = sword slash (a hand moving up / down a lot is a jump / duck instead)
-        if (not fired and settled and hs.angle is not None and len(ahist) >= 2 and alive
-                and now - p.attack_started > ATTACK_SECONDS):
-            turn = max(abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist)
-            moved = max((abs(w[1] - e[2]) for e in hist if now - e[0] <= SLASH_WINDOW), default=0.0)
-            if turn >= WRIST_SWING_DEG and moved < SLASH_MAX_MOVE:
-                hs.last_gesture = now
-                self.do_slash(p, now)                       # in the air / ducking -> jump slash / low slash
-                p.action = ({"jump": "JUMP SLASH", "low": "LOW SLASH"}.get(p.attack_kind, "SLASH"), now)
-                ahist.clear()
-                hist.clear()
-                hist.append((now, w[0], w[1], hand_shape(hs, now)))
+        # flick the wrist = sword slash
+        if not fired and settled and hs.angle is not None and len(ahist) >= 2 and ready:
+            if not p.on_ground or p.crouching:              # in the air / ducking: jump slash / low slash
+                need = WRIST_SWING_DEG if (moved < SLASH_MAX_MOVE or now < hs.combo_until) else COMBO_TURN_DEG
+                if turn >= need:
+                    slash()
+            elif turn >= WRIST_SWING_DEG and moved < SLASH_MAX_MOVE and hs.pending_slash is None:
+                if starting:
+                    hs.pending_slash = now                  # a jump / duck may follow: wait a moment
+                else:
+                    slash()                                 # wrist turned in place: normal slash at once
+        if hs.pending_slash is not None and not fired and now - hs.pending_slash >= COMBO_WAIT:
+            if ready and p.on_ground and not p.crouching:
+                slash()                                     # it was just a slash after all
+            hs.pending_slash = None
 
         hs.last = pos
         hs.last_time = now
@@ -764,17 +795,38 @@ class Game:
         if 0 < gap <= SLASH_REACH * self.scale and self.winner is None:
             if kind == "normal" and opp.crouch_amt > 0.5:
                 self.float_text(opp, "DUCK!", (230, 230, 230), now)     # ducking dodges a normal slash
+                p.slash_result = "dodged"
                 return
             if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT * self.h:
                 self.float_text(opp, "JUMP!", (230, 230, 230), now)     # only jumping dodges a low slash
+                p.slash_result = "dodged"
                 return
-            dmg = {"jump": JUMP_SLASH_DMG, "low": LOW_SLASH_DMG}.get(kind, SLASH_DMG)
-            opp.hp = max(0, opp.hp - dmg)
-            opp.flash_until = now + 0.25
+            self.hit(p, opp, {"jump": JUMP_SLASH_DMG, "low": LOW_SLASH_DMG}.get(kind, SLASH_DMG), now)
+            p.slash_result = "hit"
+        else:
+            p.slash_result = "miss"
+
+    def hit(self, p, opp, dmg, now, push=True):
+        opp.hp = max(0, opp.hp - dmg)
+        opp.flash_until = now + 0.25
+        if push:
             opp.x += p.facing * int(KNOCKBACK * self.scale)
-            self.float_text(opp, f"-{dmg}", (70, 70, 255), now)
-            if opp.hp <= 0:
-                self.winner = p
+        self.float_text(opp, f"-{dmg}", (70, 70, 255), now)
+        if opp.hp <= 0:
+            self.winner = p
+
+    def upgrade_slash(self, p, kind, now):
+        """A normal slash from a moment ago becomes a jump slash / low slash (you flicked a bit early)."""
+        p.attack_kind = kind
+        self.float_text(p, "JUMP SLASH!" if kind == "jump" else "LOW SLASH!", p.accent, now)
+        opp = self.opponent(p)
+        full = JUMP_SLASH_DMG if kind == "jump" else LOW_SLASH_DMG
+        if p.slash_result == "hit" and full > SLASH_DMG and self.winner is None:
+            self.hit(p, opp, full - SLASH_DMG, now, push=False)          # top up to the combo's damage
+        elif p.slash_result == "dodged" and self.winner is None:          # ducked the normal slash...
+            if not (kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT * self.h):
+                self.hit(p, opp, full, now)                               # ...but not the combo
+                p.slash_result = "hit"
 
     def resolve_positions(self):
         lo, hi = int(self.w * 0.06), int(self.w * 0.94)
