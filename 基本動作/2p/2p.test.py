@@ -13,7 +13,7 @@ Python when Windows Firewall asks (tick private AND public networks), check the 
 
 RIGHT hand (does everything)
   move left / right ........ walk
-  palm OPEN, move UP ....... jump (any hand that is not a fist)
+  palm OPEN, move UP ....... jump (any hand that is not a fist): 1 unit high, just onto a stone or platform
   FIST, move DOWN .......... duck (dodges the slash); bring the hand back up to stand
   flick the WRIST .......... sword slash (turn the palm quickly, like swinging a sword)
   (open palm down / fist up do nothing, so you can move your hand back to the middle)
@@ -22,8 +22,12 @@ RIGHT hand (does everything)
   JUMP + flick ............. JUMP SLASH: chops down from above, ducking does NOT dodge it (12 damage)
   DUCK + flick ............. LOW SLASH: sweeps the legs, only JUMPING dodges it (8 damage)
   normal slash ............. ducking dodges it (8 damage)
-LEFT hand
-  skills - not added yet. The game already follows it, so it never moves your fighter.
+LEFT hand (skills; it never walks / jumps / slashes)
+  open hand PUSHED at the enemy ... SWORD WAVE: flies 4 units, 10 damage (jump over it; from the air: duck)
+  FIST up ......................... SHIELD: blocks everything for 1.5 s
+  FIST swiped left / right ........ DASH: 5 units that way, nothing hits you meanwhile
+  open hand up .................... HEAL: +15 HP
+  FIST slammed down ............... QUAKE: the floor shakes 3 units around you 0.35 s later, 8 damage (jump)
 
 Background: put a picture called background.png in the same folder and the game uses it
 (its floor at about 82 % of the height, where the fighters stand).
@@ -106,7 +110,10 @@ SWIPE_MIN_Y = 0.08          # (only used by the skills / guard add-ons)
 SWIPE_MAX_SECONDS = 0.45
 JUMP_MIN_Y = 0.07           # the open hand moves up this much (part of the picture height) -> jump
 GESTURE_COOLDOWN = 0.25     # per hand: ignore gestures briefly so the hand coming back doesn't count (was 0.35)
-MOVE_GAIN = 1.3             # walking: the hand moving across the whole camera picture walks MAP_W x this many units
+MOVE_GAIN = 0.6             # walking: the hand moving across the whole camera picture walks MAP_W x this many units
+                            # (0.6 = 9 units; was 1.3 = 19.5 units, too touchy)
+WALK_MAX_SPEED = 6.0        # walking never goes faster than this (units per second), so a quick hand move
+                            # or a jumpy camera picture can't throw you across the map
 WRIST_SWING_DEG = 30        # the sword hand turns this many degrees within SLASH_WINDOW -> slash
 DUCK_MIN_Y = 0.07           # the fist moves down this much -> duck
 STAND_RISE = 0.05           # while ducking, the hand coming back up this much -> stand up
@@ -139,18 +146,19 @@ MAPS = [
      "desc": "平坦的地面，面對面決勝負。", "desc_en": "Flat ground: face to face.",
      "terrain": []},
     {"name": "空中平台", "en": "SKY PLATFORMS", "start": (4.2, 10.8),
-     "desc": "三塊平台可以跳上去，從下面就能穿過去。", "desc_en": "Three platforms: jump up through them, land on top.",
-     "terrain": [("platform", 1.8, 5.0, 1.3), ("platform", 10.0, 13.2, 1.3), ("platform", 6.0, 9.0, 2.5)]},
+     "desc": "兩邊平台高 1 格，從下面跳上去；中間高 2 格，要從旁邊平台再跳。",
+     "desc_en": "Side platforms are 1 high: jump up through them. The middle one is 2 high: jump again from a side one.",
+     "terrain": [("platform", 1.8, 5.0, 1.0), ("platform", 10.0, 13.2, 1.0), ("platform", 5.6, 9.4, 2.0)]},
     {"name": "山丘", "en": "HILL", "start": (3.0, 12.0),
-     "desc": "中間是高地，走上台階就到；兩邊的石柱要跳過，還能擋劍氣。",
-     "desc_en": "High ground in the middle (walk up the steps); stone pillars block waves - jump over them.",
+     "desc": "中間是高地，走上台階就到；兩邊 1 格高的石柱可以跳上去，還能擋劍氣。",
+     "desc_en": "High ground in the middle (walk up the steps); 1-high stone pillars block waves - jump onto them.",
      "terrain": [("block", 4.5, 5.5, 0.3), ("block", 5.5, 9.5, 0.6), ("block", 9.5, 10.5, 0.3),
-                 ("block", 1.3, 1.8, 1.2), ("block", 13.2, 13.7, 1.2)]},
+                 ("block", 1.3, 1.8, 1.0), ("block", 13.2, 13.7, 1.0)]},
     {"name": "熔岩", "en": "LAVA", "start": (2.0, 13.0),
-     "desc": "站在熔岩上會一直扣血，上面有平台可以跳過去；中間有石台。",
+     "desc": "站在熔岩上會一直扣血，上面 1 格高的平台可以跳上去；中間有石台。",
      "desc_en": "Lava burns while you stand in it - cross on the platforms above. A stone block in the middle.",
-     "terrain": [("lava", 3.5, 5.5, 0.0), ("lava", 9.5, 11.5, 0.0), ("platform", 3.3, 5.7, 1.4),
-                 ("platform", 9.3, 11.7, 1.4), ("block", 6.8, 8.2, 0.5)]},
+     "terrain": [("lava", 3.5, 5.5, 0.0), ("lava", 9.5, 11.5, 0.0), ("platform", 3.3, 5.7, 1.0),
+                 ("platform", 9.3, 11.7, 1.0), ("block", 6.8, 8.2, 0.5)]},
 ]
 
 # ---------------- combat ----------------
@@ -171,19 +179,22 @@ SKILL_RAISE_Y = 0.08        # the left hand moves up / down this much -> shield,
 SKILL_GAP = 0.4             # after a skill, no other skill for this long
 WAVE_COOLDOWN = 3.5         # SWORD WAVE: open left hand PUSHED toward the enemy -> a wave flies at them
 WAVE_DMG = 10
-WAVE_SPEED = 13.5           # units per second (crosses the whole map in about 1 second)
+WAVE_SPEED = 13.5           # units per second
+WAVE_RANGE = 4.0            # a sword wave flies this far (units) from your sword, then it's gone
 WAVE_DODGE_HEIGHT = 0.55    # in the air higher than this (units) -> the wave flies under you
 SHIELD_COOLDOWN = 6.0       # SHIELD: left FIST raised UP -> blocks every slash and wave for SHIELD_TIME
 SHIELD_TIME = 1.5
 DASH_COOLDOWN = 2.5         # DASH: left FIST swiped left / right -> dash that way, nothing can hit you meanwhile
-DASH_TIME = 0.18
-DASH_SPEED = 21.0           # units per second while dashing (a dash goes about 3.8 units)
+DASH_DIST = 5.0             # a dash goes exactly this far (units), unless stone or the other player stops it
+DASH_SPEED = 25.0           # units per second while dashing ...
+DASH_TIME = DASH_DIST / DASH_SPEED   # ... so a dash takes 0.2 s
 HEAL_COOLDOWN = 12.0        # HEAL: open left hand raised UP -> get HEAL_HP back
 HEAL_HP = 15
-QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the whole floor shakes
+QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the floor shakes around you
 QUAKE_DMG = 8
 QUAKE_DELAY = 0.35          # time to see it coming and jump
 QUAKE_DODGE_HEIGHT = 0.35   # in the air higher than this (units) when it lands -> no damage
+QUAKE_RANGE = 3.0           # the shock runs this far to each side of you (units); farther away it misses
 # Skills in the AIR:  wave = flies at your height (the other one must DUCK, jumping doesn't help)
 #                     quake = you slam straight down and the floor shakes when you land
 #                     dash = you hang in the air while dashing;  shield / heal = the same as on the ground
@@ -200,8 +211,9 @@ SKILL_COOLDOWN = {"wave": WAVE_COOLDOWN, "shield": SHIELD_COOLDOWN, "dash": DASH
 ATTACK_SECONDS = 0.42       # time between slashes (was 0.55)
 SLASH_REACH = 1.1           # the sword reaches this far past the front of your body (units)
 KNOCKBACK = 0.2             # a hit pushes the other player back this far (units)
-JUMP_RISE_SPEED = 8.0       # units per second: a jump goes about 1.6 units high, 0.8 s in the air
+JUMP_HEIGHT = 1.2           # a jump goes this high (units): just onto a 1-unit block or platform, never 2
 JUMP_GRAVITY = 20.0         # units per second per second
+JUMP_RISE_SPEED = math.sqrt(2 * JUMP_GRAVITY * JUMP_HEIGHT)   # about 6.9 units per second, 0.7 s in the air
 
 P1_ACCENT = (65, 220, 255)  # yellow (BGR)
 P2_ACCENT = (255, 170, 60)  # blue (BGR)
@@ -534,6 +546,7 @@ class Player:
         self.shield_until = -10.0
         self.dash_until = -10.0
         self.dash_dir = 1
+        self.dash_left = 0.0            # how much of the dash is still to go (units)
         self.quake_at = -10.0           # when this player's ground quake lands (-10 = none coming)
         self.quake_fx = -10.0           # when it landed (for the shock on the floor)
         self.heal_fx = -10.0            # when this player last healed (for the green glow)
@@ -928,7 +941,9 @@ class Game:
 
         if hs.prev_wrist is not None and now - hs.last_time <= SWIPE_MAX_SECONDS:
             dx = (w[0] - hs.prev_wrist[0]) * sens
-            p.x += dx * MAP_W * MOVE_GAIN                   # left / right = walk (units)
+            step = dx * MAP_W * MOVE_GAIN                   # left / right = walk (units)
+            most = WALK_MAX_SPEED * max(now - hs.last_time, 1.0 / 60)
+            p.x += max(-most, min(most, step))              # ...never faster than WALK_MAX_SPEED
 
         # what the hand did during the last moment (starts fresh after the hand was lost)
         hist, ahist = hs.pos_hist, hs.ang_hist
@@ -1129,7 +1144,7 @@ class Game:
         p.skill_action = (skill.upper() + "!", now)
         if skill == "wave":                                 # flies at your height (in the air: duck to dodge it)
             air = p.jump_offset > WAVE_DODGE_HEIGHT
-            self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "dir": p.facing,
+            self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "x0": p.x + p.facing * 0.6, "dir": p.facing,
                                "born": now, "passed": False, "h": round(p.jump_offset, 4), "air": air,
                                "level": round(p.ground, 4)})
             self.float_text(p, "AIR WAVE!" if air else "WAVE!", p.accent, now)
@@ -1139,6 +1154,7 @@ class Game:
         elif skill == "dash":
             p.dash_until = now + DASH_TIME
             p.dash_dir = direction
+            p.dash_left = DASH_DIST
             self.float_text(p, "DASH!", p.accent, now)
         elif skill == "heal":
             p.hp = min(MAX_HP, p.hp + HEAL_HP)
@@ -1148,6 +1164,7 @@ class Game:
             p.slam = True
             p.jump_vy = -SLAM_SPEED
             p.dash_until = min(p.dash_until, now)
+            p.dash_left = 0.0
             p.quake_dmg = AIR_QUAKE_DMG
             self.float_text(p, "SLAM!", p.accent, now)
         else:
@@ -1245,17 +1262,24 @@ class Game:
 
     def update(self, now, dt):
         for p in (self.p1, self.p2):
-            if now < p.dash_until:                                       # dashing
-                p.x += p.dash_dir * DASH_SPEED * dt
+            if p.dash_left > 0.0:                                        # dashing: DASH_DIST units in all
+                step = min(DASH_SPEED * dt, p.dash_left)
+                p.x += p.dash_dir * step
+                p.dash_left -= step
+                if p.dash_left <= 1e-6:
+                    p.dash_left = 0.0
+                    p.dash_until = now                                   # dash done
+                else:
+                    p.dash_until = max(p.dash_until, now + p.dash_left / DASH_SPEED)
             self.wall_stop(p, p.prev_x)                                  # stone stops walking / dashing / knockback
             y = p.ground + p.jump_offset                                 # feet height (units)
             if now < p.dash_until and p.jump_offset > 0.0:               # air dash: hang in the air
                 p.jump_vy = 0.0
             elif p.jump_offset > 0.0 or p.jump_vy != 0.0:                # in the air
                 below = self.support(p.x, y)                             # what we would land on
-                y_new = y + p.jump_vy * dt
-                if not p.slam:
-                    p.jump_vy -= JUMP_GRAVITY * dt
+                fall = 0.0 if p.slam else JUMP_GRAVITY
+                y_new = y + p.jump_vy * dt - 0.5 * fall * dt * dt         # (exact: the same height at any frame rate)
+                p.jump_vy -= fall * dt
                 if y_new <= below and y_new <= y:                        # landed
                     y = below
                     p.jump_vy = 0.0
@@ -1286,7 +1310,7 @@ class Game:
                 p.quake_at = -10.0
                 p.quake_fx = now
                 opp = self.opponent(p)
-                if self.winner is None:
+                if self.winner is None and abs(opp.x - p.x) - PLAYER_W / 2 <= QUAKE_RANGE:   # the shock reaches them
                     why = self.defends(opp, "quake", now)
                     if why is None:
                         self.hit(p, opp, p.quake_dmg, now, push=False)
@@ -1302,6 +1326,10 @@ class Game:
         for wv in self.waves:
             x_old = wv["x"]
             wv["x"] += wv["dir"] * WAVE_SPEED * dt
+            end = wv.setdefault("x0", x_old) + wv["dir"] * WAVE_RANGE
+            if (wv["x"] - end) * wv["dir"] >= 0:                         # flew WAVE_RANGE units: last frame
+                wv["x"] = end
+                wv["done"] = True
             level = wv.get("level", 0.0)
             if any(t["kind"] == "block" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > level + 0.15
                    for t in self.terrain):
@@ -1319,7 +1347,7 @@ class Game:
                 if why != "-":
                     self.float_text(target, why, (230, 230, 230), now)
                 wv["passed"] = True                                      # it flies on past
-            if -1.0 < wv["x"] < MAP_W + 1.0 and now - wv["born"] < 4.0:
+            if -1.0 < wv["x"] < MAP_W + 1.0 and now - wv["born"] < 4.0 and not wv.get("done"):
                 alive.append(wv)
         for a in alive:                                                  # two waves meeting cancel each other
             for b in alive:
@@ -1349,13 +1377,13 @@ class Game:
             X, gy = self.sx(p.x), self.sy(p.ground)
             if p.quake_at > now:
                 k = 1.0 - (p.quake_at - now) / QUAKE_DELAY
-                cv2.ellipse(frame, (X, gy + int(0.03 * U)), (int((0.3 + 0.8 * k) * U), int((0.05 + 0.09 * k) * U)),
+                cv2.ellipse(frame, (X, gy + int(0.03 * U)), (int((0.3 + (QUAKE_RANGE - 0.3) * k) * U), int((0.05 + 0.09 * k) * U)),
                             0, 0, 360, p.accent, max(2, int(4 * fs)))
             age = now - p.quake_fx
             if 0 <= age < 0.45:
                 step = max(4, int(0.12 * U))
                 for d in (-1, 1):
-                    end = self.sx(MAP_W) if d > 0 else self.sx(0)
+                    end = self.sx(min(MAP_W, p.x + QUAKE_RANGE)) if d > 0 else self.sx(max(0.0, p.x - QUAKE_RANGE))
                     reach = int(abs(end - X) * min(1.0, age / 0.2))
                     pts = [(X + d * i, gy + int(((i // step) % 2) * 0.05 * U - 0.02 * U)) for i in range(0, reach, step)]
                     if len(pts) > 1:
@@ -1848,17 +1876,17 @@ def _help_texts(pid, zh):
             "title": "怎麼玩", "keys": "ESC 關閉說明      M 換地圖      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
             "cards": [
                 ("前進 / 後退", "walk", "右手左右移動就會走路。" + fwd),
-                ("跳", "jump", "張開手掌（不是握拳）往上揮。"),
+                ("跳", "jump", "張開手掌（不是握拳）往上揮。跳 1 格高，剛好跳得上石頭和平台。"),
                 ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。可以閃過普通揮劍。"),
                 ("揮劍", "slash", "手腕在原地快速轉一下。傷害 8。"),
                 ("跳劈", "jumpslash", "跳的同時甩手腕，或在空中甩。蹲下閃不掉！傷害 12。"),
                 ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著甩。只有跳起來閃得掉。傷害 8。"),
                 ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
-                ("左手：劍氣", "wave", "左手張開往對手推，傷害 10。地上放的跳起來閃，空中放的蹲下閃。冷卻 3.5 秒。"),
+                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，傷害 10。地上放的跳起來閃，空中放的蹲下閃。冷卻 3.5 秒。"),
                 ("左手：護盾", "shield", "左手握拳往上舉。1.5 秒內擋下所有攻擊。冷卻 6 秒。"),
-                ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
+                ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝 5 格，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
                 ("左手：治療", "heal", "左手張開往上舉。回復 15 HP。冷卻 12 秒。"),
-                ("左手：震地", "quake", "左手握拳往下砸，0.35 秒後震地，傷害 8，跳起來閃。空中砸會直接摔下去震地，傷害 10。冷卻 8 秒。"),
+                ("左手：震地", "quake", "左手握拳往下砸，0.35 秒後左右 3 格震地，傷害 8，跳起來閃。空中砸會直接摔下去震地，傷害 10。冷卻 8 秒。"),
             ],
             "rules": "蹲下閃普通揮劍、空中劍氣 · 跳起來閃蹲劈、地面劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
             "tips": "五個技能在空中也能放 · 站近一點讓手大一點 · 手掌朝鏡頭 · 光線打在正面",
@@ -1873,17 +1901,17 @@ def _help_texts(pid, zh):
         "title": "HOW TO PLAY", "keys": "ESC close    M change map    R restart    S tracking settings    Q quit", "who": who,
         "cards": [
             ("FORWARD / BACK", "walk", "Move the right hand left / right to walk. " + fwd),
-            ("JUMP", "jump", "Open hand (not a fist), move it UP."),
+            ("JUMP", "jump", "Open hand (not a fist), move it UP. Jumps 1 unit: just onto stone and platforms."),
             ("DUCK", "duck", "Fist, push it DOWN. Hand back up = stand. Ducking dodges a normal slash."),
             ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
             ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
             ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
             ("RESET HAND", "reset", "Open hand moving down / fist moving up do nothing: move your hand back."),
-            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
+            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
             ("LEFT: SHIELD", "shield", "Left FIST raised UP. Blocks every attack for 1.5 s. 6 s cooldown."),
-            ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
+            ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash 5 units that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
             ("LEFT: HEAL", "heal", "Open left hand raised UP. Get 15 HP back. 12 s cooldown."),
-            ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN: the floor shakes 0.35 s later, 8 damage unless they jump. In the air: slam down, 10. 8 s cooldown."),
+            ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN: 0.35 s later the floor shakes 3 units around you, 8 damage unless they jump. In the air: slam down, 10. 8 s cooldown."),
         ],
         "rules": "Duck: slash, air wave  ·  Jump: low slash, ground wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
         "tips": "All five skills work in the air too.  Tips: stand close, palm toward the camera, light on your face",
