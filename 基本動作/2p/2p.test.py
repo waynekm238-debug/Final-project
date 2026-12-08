@@ -4,7 +4,7 @@ Install (on BOTH computers): python -m pip install opencv-python mediapipe
 Run:
   computer 1 (1P, opens the room):  python hand_fighter_online.py host
   computer 2 (2P, joins):           python hand_fighter_online.py join 192.168.x.x   (1P's IP, shown on 1P's screen)
-  (or just run it and answer the question in the black window)
+  (or just run it: pick 1P / 2P and type the IP in the game window)
 
 Each camera only sees its own player, so stand close and keep your hands big in the picture.
 1P's computer runs the game; 2P's computer reads 2P's hands and sends the moves over the Wi-Fi.
@@ -123,7 +123,34 @@ SLASH_DMG = 8               # normal slash (ducking dodges it)
 JUMP_SLASH_DMG = 12         # jump + slash: chops from above, ducking does NOT dodge it
 LOW_SLASH_DMG = 8           # duck + slash: sweeps the legs, only jumping dodges it
 LOW_DODGE_HEIGHT = 0.06     # in the air higher than this (part of the screen height) -> the low slash misses
-COMBO_TURN_DEG = 40         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
+COMBO_TURN_DEG = 35         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
+COMBO_GRACE = 0.3           # after a jump / duck starts, a flick that finishes within this time still makes the combo
+COMBO_WAIT = 0.15           # flick while the hand starts moving up / down: wait this long to see if it's a combo
+COMBO_START_MOVE = 0.025    # ...that is, when the hand has already moved this much up / down
+UPGRADE_WINDOW = 0.2        # a normal slash this recent turns into a jump slash / low slash if you jump / duck now
+
+# ---------------- LEFT hand skills ----------------
+SKILL_SWIPE_X = 0.10        # the left hand moves sideways this much (within GESTURE_WINDOW) -> wave / dash
+SKILL_RAISE_Y = 0.08        # the left hand moves up / down this much -> shield, heal / quake
+SKILL_GAP = 0.4             # after a skill, no other skill for this long
+WAVE_COOLDOWN = 3.5         # SWORD WAVE: open left hand PUSHED toward the enemy -> a wave flies at them
+WAVE_DMG = 10
+WAVE_SPEED = 0.9            # screen widths per second
+WAVE_DODGE_HEIGHT = 0.10    # in the air higher than this (part of the screen height) -> the wave flies under you
+SHIELD_COOLDOWN = 6.0       # SHIELD: left FIST raised UP -> blocks every slash and wave for SHIELD_TIME
+SHIELD_TIME = 1.5
+DASH_COOLDOWN = 2.5         # DASH: left FIST swiped left / right -> dash that way, nothing can hit you meanwhile
+DASH_TIME = 0.18
+DASH_SPEED = 1.4            # screen widths per second while dashing
+HEAL_COOLDOWN = 12.0        # HEAL: open left hand raised UP -> get HEAL_HP back
+HEAL_HP = 15
+QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the whole floor shakes
+QUAKE_DMG = 8
+QUAKE_DELAY = 0.35          # time to see it coming and jump
+QUAKE_DODGE_HEIGHT = 0.06   # in the air higher than this (part of the screen height) when it lands -> no damage
+SKILLS = ("wave", "shield", "dash", "heal", "quake")
+SKILL_COOLDOWN = {"wave": WAVE_COOLDOWN, "shield": SHIELD_COOLDOWN, "dash": DASH_COOLDOWN,
+                  "heal": HEAL_COOLDOWN, "quake": QUAKE_COOLDOWN}
 ATTACK_SECONDS = 0.42       # time between slashes (was 0.55)
 SLASH_REACH = 230           # pixels at 480p, scaled with the screen
 KNOCKBACK = 40
@@ -296,6 +323,8 @@ class HandSlot:
         self.track_start = -10.0        # when this hand appeared
         self.pos_hist = deque()         # (time, wrist x, wrist y, hand shape) of the last moment
         self.ang_hist = deque()         # (time, palm angle) of the last moment
+        self.pending_slash = None       # time a flick was seen while a jump / duck may be starting
+        self.combo_until = -10.0        # until then, finishing the flick still makes a jump slash / low slash
 
 
 class Player:
@@ -317,9 +346,19 @@ class Player:
         self.stood_at = -10.0
         self.attack_started = -10.0
         self.attack_kind = "normal"     # "normal", "jump" (jump slash) or "low" (low slash)
+        self.slash_result = ""          # what the last slash did: "hit", "dodged" or "miss"
         self.flash_until = 0.0
         self.fix_count = 0              # frames in a row MediaPipe says this player's hands are swapped
         self.action = ("", -10.0)       # last move the game recognised (shown next to the hand)
+        self.skill_ready = {k: 0.0 for k in SKILLS}   # when each left-hand skill can be used again
+        self.skill_used = -10.0         # last time a skill gesture was seen
+        self.skill_action = ("", -10.0) # last skill (or "not ready yet") shown next to the left hand
+        self.shield_until = -10.0
+        self.dash_until = -10.0
+        self.dash_dir = 1
+        self.quake_at = -10.0           # when this player's ground quake lands (-10 = none coming)
+        self.quake_fx = -10.0           # when it landed (for the shock on the floor)
+        self.heal_fx = -10.0            # when this player last healed (for the green glow)
         self.hands = {"skill": HandSlot(), "main": HandSlot()}   # left hand = skills, right hand = everything else
 
     @property
@@ -611,6 +650,7 @@ class Game:
         self.p2 = Player(2, -1, P2_ACCENT, int(width * .72))
         self.players = {1: self.p1, 2: self.p2}
         self.floaters = []
+        self.waves = []                 # sword waves flying across the screen
         self.winner = None
 
     def opponent(self, p):
@@ -620,6 +660,7 @@ class Game:
         for p in self.players.values():
             p.reset()
         self.floaters.clear()
+        self.waves.clear()
         self.winner = None
 
     def float_text(self, p, text, color, now):
@@ -630,7 +671,7 @@ class Game:
     def handle_player(self, p, hands, now, sens=1.0):
         """hands = {"skill": (x, y), "main": (x, y)} from one tracking frame (a hand not seen is left out).
         main() also sets each slot's .wrist, .angle and .open_seen / .fist_seen from the landmarks."""
-        self.handle_skill_hand(p, hands.get("skill"), now)
+        self.handle_skill_hand(p, hands.get("skill"), now, sens)
         alive = self.winner is None
         hs = p.hands["main"]
         pos = hands.get("main")
@@ -666,13 +707,42 @@ class Game:
                 hist.popleft()
             while len(ahist) > 1:
                 ahist.popleft()
+        turn = max((abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist), default=0.0) \
+            if hs.angle is not None else 0.0                 # how far the wrist turned in the last moment
+        moved = max((abs(w[1] - e[2]) for e in hist if now - e[0] <= SLASH_WINDOW), default=0.0)
+        ready = alive and now - p.attack_started > ATTACK_SECONDS
+
+        def slash():
+            self.do_slash(p, now)                           # in the air / ducking -> jump slash / low slash
+            p.action = ({"jump": "JUMP SLASH", "low": "LOW SLASH"}.get(p.attack_kind, "SLASH"), now)
+            hs.pending_slash = None
+            ahist.clear()
+            hist.clear()
+            hist.append((now, w[0], w[1], hand_shape(hs, now)))
+
+        def combo_or_wait(kind):
+            """A jump / duck just started: add the slash if the flick is there (or was just used)."""
+            if ready and (turn >= COMBO_TURN_DEG or hs.pending_slash is not None):
+                self.do_slash(p, now)
+                p.action = ("JUMP SLASH" if kind == "jump" else "LOW SLASH", now)
+                ahist.clear()
+            elif p.attack_kind == "normal" and now - p.attack_started <= UPGRADE_WINDOW:
+                self.upgrade_slash(p, kind, now)            # flicked a moment too early: still counts
+                p.action = ("JUMP SLASH" if kind == "jump" else "LOW SLASH", now)
+                ahist.clear()
+            else:
+                hs.combo_until = now + COMBO_GRACE          # the flick can still finish in a moment
+            hs.pending_slash = None
+
         fired = False
+        starting = False                                    # the hand is starting a jump / duck move
         if p.crouching:                                     # ducking: hand back up = stand
             p.duck_low = max(p.duck_low, w[1])
             if w[1] <= p.duck_low - STAND_RISE:
                 p.crouching = False
                 p.stood_at = now
                 hs.last_gesture = now
+                hs.pending_slash = None
                 hist.clear()
                 ahist.clear()                               # the rest of this motion is not a slash
                 fired = True
@@ -685,47 +755,42 @@ class Game:
             rise, rise_side = (low[2] - w[1]) * sens, abs(w[0] - low[1]) * sens
             fall, fall_side = (w[1] - high[2]) * sens, abs(w[0] - high[1]) * sens
             # hand shape when the move started (the fast part can blur the fingers)
-            not_fist = low[3] != "fist"
-            was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes)
-            # did the wrist also turn a lot during this move? -> jump slash / low slash
-            turned = max((abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist), default=0.0) \
-                if hs.angle is not None else 0.0
-            combo = turned >= COMBO_TURN_DEG and now - p.attack_started > ATTACK_SECONDS
-            if (rise >= JUMP_MIN_Y and rise > rise_side and (not_fist or not REQUIRE_OPEN_PALM)
-                    and now - p.stood_at > NO_JUMP_AFTER_STAND):
+            not_fist = low[3] != "fist" or not REQUIRE_OPEN_PALM
+            was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes) or not REQUIRE_OPEN_PALM
+            if rise >= JUMP_MIN_Y and rise > rise_side and not_fist and now - p.stood_at > NO_JUMP_AFTER_STAND:
                 p.jump_vy = JUMP_RISE_SPEED * self.h        # hand (not a fist) UP = jump
                 hs.last_gesture = now
                 p.action = ("JUMP", now)
-                if combo:
-                    self.do_slash(p, now)                   # in the air now -> JUMP SLASH
-                    p.action = ("JUMP SLASH", now)
+                combo_or_wait("jump")                       # + flick = JUMP SLASH
                 hist.clear()
-                ahist.clear()                               # the rest of this motion is not another slash
                 fired = True
-            elif fall >= DUCK_MIN_Y and fall > fall_side and (was_fist or not REQUIRE_OPEN_PALM):
+            elif fall >= DUCK_MIN_Y and fall > fall_side and was_fist:
                 p.crouching = True                          # FIST DOWN = duck
                 p.duck_low = w[1]
                 hs.last_gesture = now
                 p.action = ("DUCK", now)
-                if combo:
-                    self.do_slash(p, now)                   # ducking now -> LOW SLASH
-                    p.action = ("LOW SLASH", now)
+                combo_or_wait("low")                        # + flick = LOW SLASH
                 hist.clear()
-                ahist.clear()                               # the rest of this motion is not another slash
                 fired = True
+            else:
+                starting = ((rise >= COMBO_START_MOVE and rise > rise_side and not_fist)
+                            or (fall >= COMBO_START_MOVE and fall > fall_side and was_fist))
 
-        # flick the wrist IN PLACE = sword slash (a hand moving up / down a lot is a jump / duck instead)
-        if (not fired and settled and hs.angle is not None and len(ahist) >= 2 and alive
-                and now - p.attack_started > ATTACK_SECONDS):
-            turn = max(abs((hs.angle - a + 180.0) % 360.0 - 180.0) for _, a in ahist)
-            moved = max((abs(w[1] - e[2]) for e in hist if now - e[0] <= SLASH_WINDOW), default=0.0)
-            if turn >= WRIST_SWING_DEG and moved < SLASH_MAX_MOVE:
-                hs.last_gesture = now
-                self.do_slash(p, now)                       # in the air / ducking -> jump slash / low slash
-                p.action = ({"jump": "JUMP SLASH", "low": "LOW SLASH"}.get(p.attack_kind, "SLASH"), now)
-                ahist.clear()
-                hist.clear()
-                hist.append((now, w[0], w[1], hand_shape(hs, now)))
+        # flick the wrist = sword slash
+        if not fired and settled and hs.angle is not None and len(ahist) >= 2 and ready:
+            if not p.on_ground or p.crouching:              # in the air / ducking: jump slash / low slash
+                need = WRIST_SWING_DEG if (moved < SLASH_MAX_MOVE or now < hs.combo_until) else COMBO_TURN_DEG
+                if turn >= need:
+                    slash()
+            elif turn >= WRIST_SWING_DEG and moved < SLASH_MAX_MOVE and hs.pending_slash is None:
+                if starting:
+                    hs.pending_slash = now                  # a jump / duck may follow: wait a moment
+                else:
+                    slash()                                 # wrist turned in place: normal slash at once
+        if hs.pending_slash is not None and not fired and now - hs.pending_slash >= COMBO_WAIT:
+            if ready and p.on_ground and not p.crouching:
+                slash()                                     # it was just a slash after all
+            hs.pending_slash = None
 
         hs.last = pos
         hs.last_time = now
@@ -733,8 +798,9 @@ class Game:
         hs.prev_angle = hs.angle
         hs.prev_angle_time = now
 
-    def handle_skill_hand(self, p, pos, now):
-        """LEFT hand: skills go here later. For now it is only followed (so it never moves the fighter)."""
+    def handle_skill_hand(self, p, pos, now, sens=1.0):
+        """LEFT hand = skills: open hand PUSHED toward the enemy = sword wave, fist raised UP = shield,
+        fist SWIPED left / right = dash (it never walks, jumps or slashes)."""
         ss = p.hands["skill"]
         if pos is None:
             if now - ss.last_time > HAND_LOST_WAIT:
@@ -744,6 +810,81 @@ class Game:
         ss.seen_time = now
         ss.last = pos
         ss.last_time = now
+        w = ss.wrist if ss.wrist is not None else pos
+        hist = ss.pos_hist                                  # where the hand was during the last moment
+        if hist and now - hist[-1][0] > GESTURE_MAX_GAP:
+            hist.clear()
+        hist.append((now, w[0], w[1], hand_shape(ss, now)))
+        while now - hist[0][0] > GESTURE_WINDOW:
+            hist.popleft()
+        if now - ss.track_start < HAND_SETTLE:              # just raised into view: that doesn't count
+            while len(hist) > 1:
+                hist.popleft()
+            return
+        if len(hist) < 2 or self.winner is not None or now - p.skill_used < SKILL_GAP:
+            return
+
+        shapes = [e[3] for e in hist]
+
+        def shape_at(entry):                                # the shape when the move started (fast moves blur)
+            if entry[3] == "fist" or ("fist" in shapes and "open" not in shapes):
+                return "fist"
+            return "open"
+
+        left_x, right_x = min(e[1] for e in hist), max(e[1] for e in hist)
+        low_y, high_y = max(e[2] for e in hist), min(e[2] for e in hist)
+        to_right, to_left = (w[0] - left_x) * sens, (right_x - w[0]) * sens
+        skill, direction = None, 0
+        if max(to_right, to_left) >= SKILL_SWIPE_X:         # a sideways swipe
+            direction = 1 if to_right >= to_left else -1
+            if direction > 0:
+                start = [e for e in hist if e[1] <= left_x + 0.015][-1]
+            else:
+                start = [e for e in hist if e[1] >= right_x - 0.015][-1]
+            if max(to_right, to_left) > 1.5 * abs(w[1] - start[2]) * sens:
+                if shape_at(start) == "fist":
+                    skill = "dash"                          # fist swipe: dash that way
+                elif direction == p.facing:
+                    skill = "wave"                          # open hand pushed toward the enemy: sword wave
+        rise, fall = (low_y - w[1]) * sens, (w[1] - high_y) * sens
+        if skill is None and rise >= SKILL_RAISE_Y:         # raised up: fist = shield, open hand = heal
+            start = [e for e in hist if e[2] >= low_y - 0.015][-1]
+            if rise > abs(w[0] - start[1]) * sens:
+                skill = "shield" if shape_at(start) == "fist" else "heal"
+        if skill is None and fall >= SKILL_RAISE_Y:         # slammed down: fist = ground quake
+            start = [e for e in hist if e[2] <= high_y + 0.015][-1]
+            if fall > abs(w[0] - start[1]) * sens and shape_at(start) == "fist":
+                skill = "quake"
+        if skill is None:
+            return
+        hist.clear()
+        p.skill_used = now
+        if now < p.skill_ready[skill]:                      # still cooling down
+            p.skill_action = (f"{skill.upper()} {p.skill_ready[skill] - now:.1f}s", now)
+            return
+        if skill == "heal" and p.hp >= MAX_HP:              # nothing to heal: don't waste it
+            p.skill_action = ("HP FULL", now)
+            return
+        p.skill_ready[skill] = now + SKILL_COOLDOWN[skill]
+        p.skill_action = (skill.upper() + "!", now)
+        if skill == "wave":
+            self.waves.append({"owner": p.pid, "x": float(p.x + p.facing * 60 * self.scale), "dir": p.facing,
+                               "born": now, "passed": False})
+            self.float_text(p, "WAVE!", p.accent, now)
+        elif skill == "shield":
+            p.shield_until = now + SHIELD_TIME
+            self.float_text(p, "SHIELD!", p.accent, now)
+        elif skill == "dash":
+            p.dash_until = now + DASH_TIME
+            p.dash_dir = direction
+            self.float_text(p, "DASH!", p.accent, now)
+        elif skill == "heal":
+            p.hp = min(MAX_HP, p.hp + HEAL_HP)
+            p.heal_fx = now
+            self.float_text(p, f"+{HEAL_HP}", (120, 255, 140), now)
+        else:
+            p.quake_at = now + QUAKE_DELAY                  # lands in a moment: the other one can still jump
+            self.float_text(p, "QUAKE!", p.accent, now)
 
     def expire_hands(self, now):
         for p in self.players.values():
@@ -762,19 +903,54 @@ class Game:
         opp = self.opponent(p)
         gap = (opp.x - p.x) * p.facing
         if 0 < gap <= SLASH_REACH * self.scale and self.winner is None:
-            if kind == "normal" and opp.crouch_amt > 0.5:
-                self.float_text(opp, "DUCK!", (230, 230, 230), now)     # ducking dodges a normal slash
+            why = self.defends(opp, kind, now)
+            if why:
+                self.float_text(opp, why, (230, 230, 230), now)         # ducked / jumped / blocked / dashed away
+                p.slash_result = "dodged"
                 return
-            if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT * self.h:
-                self.float_text(opp, "JUMP!", (230, 230, 230), now)     # only jumping dodges a low slash
-                return
-            dmg = {"jump": JUMP_SLASH_DMG, "low": LOW_SLASH_DMG}.get(kind, SLASH_DMG)
-            opp.hp = max(0, opp.hp - dmg)
-            opp.flash_until = now + 0.25
+            self.hit(p, opp, {"jump": JUMP_SLASH_DMG, "low": LOW_SLASH_DMG}.get(kind, SLASH_DMG), now)
+            p.slash_result = "hit"
+        else:
+            p.slash_result = "miss"
+
+    def defends(self, opp, kind, now):
+        """Why opp is NOT hit by this attack (the text to show), or None if it hits.
+        kind: "normal" / "jump" / "low" slash, "wave" or "quake"."""
+        if now < opp.dash_until:
+            return "DODGE!"                                 # dashing: nothing hits
+        if now < opp.shield_until:
+            return "BLOCK!"                                 # shield: blocks everything
+        if kind == "normal" and opp.crouch_amt > 0.5:
+            return "DUCK!"                                  # ducking dodges a normal slash
+        if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT * self.h:
+            return "JUMP!"                                  # only jumping dodges a low slash
+        if kind == "wave" and opp.jump_offset > WAVE_DODGE_HEIGHT * self.h:
+            return "JUMP!"                                  # the wave flies under you
+        if kind == "quake" and opp.jump_offset > QUAKE_DODGE_HEIGHT * self.h:
+            return "JUMP!"                                  # in the air when the floor shakes
+        return None
+
+    def hit(self, p, opp, dmg, now, push=True):
+        opp.hp = max(0, opp.hp - dmg)
+        opp.flash_until = now + 0.25
+        if push:
             opp.x += p.facing * int(KNOCKBACK * self.scale)
-            self.float_text(opp, f"-{dmg}", (70, 70, 255), now)
-            if opp.hp <= 0:
-                self.winner = p
+        self.float_text(opp, f"-{dmg}", (70, 70, 255), now)
+        if opp.hp <= 0:
+            self.winner = p
+
+    def upgrade_slash(self, p, kind, now):
+        """A normal slash from a moment ago becomes a jump slash / low slash (you flicked a bit early)."""
+        p.attack_kind = kind
+        self.float_text(p, "JUMP SLASH!" if kind == "jump" else "LOW SLASH!", p.accent, now)
+        opp = self.opponent(p)
+        full = JUMP_SLASH_DMG if kind == "jump" else LOW_SLASH_DMG
+        if p.slash_result == "hit" and full > SLASH_DMG and self.winner is None:
+            self.hit(p, opp, full - SLASH_DMG, now, push=False)          # top up to the combo's damage
+        elif p.slash_result == "dodged" and self.winner is None:          # ducked the normal slash...
+            if self.defends(opp, kind, now) is None:
+                self.hit(p, opp, full, now)                               # ...but not the combo
+                p.slash_result = "hit"
 
     def resolve_positions(self):
         lo, hi = int(self.w * 0.06), int(self.w * 0.94)
@@ -800,8 +976,46 @@ class Game:
                     p.jump_vy = 0.0
             target = 1.0 if p.crouching else 0.0                         # smooth duck animation
             p.crouch_amt += (target - p.crouch_amt) * min(1.0, dt * 14)
+            if now < p.dash_until:                                       # dashing
+                p.x += int(p.dash_dir * DASH_SPEED * self.w * dt)
+        self.update_waves(now, dt)
+        for p in (self.p1, self.p2):                                     # a ground quake lands
+            if p.quake_at > 0 and now >= p.quake_at:
+                p.quake_at = -10.0
+                p.quake_fx = now
+                opp = self.opponent(p)
+                if self.winner is None:
+                    why = self.defends(opp, "quake", now)
+                    if why is None:
+                        self.hit(p, opp, QUAKE_DMG, now, push=False)
+                    else:
+                        self.float_text(opp, why, (230, 230, 230), now)
         self.resolve_positions()
         self.floaters = [f for f in self.floaters if now - f["t"] < 0.9]
+
+    def update_waves(self, now, dt):
+        alive = []
+        for wv in self.waves:
+            wv["x"] += wv["dir"] * WAVE_SPEED * self.w * dt
+            owner, target = self.players[wv["owner"]], self.players[3 - wv["owner"]]
+            if not wv["passed"] and (wv["x"] - target.x) * wv["dir"] >= -25 * self.scale:   # reached the target
+                why = self.defends(target, "wave", now) if self.winner is None else "-"
+                if why is None:
+                    self.hit(owner, target, WAVE_DMG, now)
+                    continue                                             # the wave is used up
+                if why != "-":
+                    self.float_text(target, why, (230, 230, 230), now)
+                wv["passed"] = True                                      # it flies on past
+            if -80 < wv["x"] < self.w + 80 and now - wv["born"] < 4.0:
+                alive.append(wv)
+        for a in alive:                                                  # two waves meeting cancel each other
+            for b in alive:
+                if a["owner"] == 1 and b["owner"] == 2 and not a.get("gone") and not b.get("gone") \
+                        and a["x"] >= b["x"] - 20 * self.scale:
+                    a["gone"] = b["gone"] = True
+                    self.floaters.append({"text": "CLASH!", "x": int((a["x"] + b["x"]) / 2),
+                                          "y": self.ground_y - int(150 * self.scale), "t": now, "color": (255, 255, 255)})
+        self.waves = [wv for wv in alive if not wv.get("gone")]
 
     # ---------- drawing ----------
     def draw(self, frame, now):
@@ -810,10 +1024,51 @@ class Game:
         thin = max(1, int(2 * s / 1.5))
         for p in (self.p1, self.p2):
             cv2.ellipse(frame, (p.x, g + int(7 * s)), (int(80 * s), int(14 * s)), 0, 0, 360, (18, 18, 28), -1)
+        for p in (self.p1, self.p2):                                     # ground quake: warning, then shock
+            if p.quake_at > now:
+                k = 1.0 - (p.quake_at - now) / QUAKE_DELAY
+                cv2.ellipse(frame, (p.x, g + int(7 * s)), (int((60 + 160 * k) * s), int((10 + 18 * k) * s)),
+                            0, 0, 360, p.accent, max(2, int(4 * s)))
+            age = now - p.quake_fx
+            if 0 <= age < 0.45:
+                reach = int(self.w * min(1.0, age / 0.2))
+                for d in (-1, 1):
+                    pts = [(p.x + d * i, g + int(((i // int(24 * s)) % 2) * 10 * s - 4 * s))
+                           for i in range(0, reach, int(24 * s))]
+                    if len(pts) > 1:
+                        cv2.polylines(frame, [np.array(pts, np.int32)], False, p.accent, max(2, int(4 * s)))
         for p in (self.p1, self.p2):
             attacking = 0 <= now - p.attack_started <= ATTACK_SECONDS
+            if now < p.dash_until + 0.08:                               # dash streaks behind the fighter
+                for k, hy in enumerate((70, 115, 160)):
+                    x1 = p.x - p.dash_dir * int(30 * s)
+                    cv2.line(frame, (x1, g - int(p.jump_offset) - int(hy * s)),
+                             (x1 - p.dash_dir * int((90 - 20 * k) * s), g - int(p.jump_offset) - int(hy * s)),
+                             p.accent, max(2, int(3 * s)))
             draw_stick_fighter(frame, p.x, g - int(p.jump_offset), s, now - p.attack_started, attacking,
                                p.facing, p.crouch_amt, not p.on_ground, p.accent, now < p.flash_until, p.attack_kind)
+            if now - p.heal_fx < 0.6:                                    # healing glow
+                cy = g - int(p.jump_offset) - int(105 * s)
+                cv2.circle(frame, (p.x, cy), int((90 + 60 * (now - p.heal_fx)) * s), (120, 255, 140), max(2, int(3 * s)))
+                for k in range(3):
+                    px, py = p.x + int((k - 1) * 50 * s), cy - int((40 + 120 * (now - p.heal_fx) + k * 15) * s)
+                    cv2.line(frame, (px - int(9 * s), py), (px + int(9 * s), py), (120, 255, 140), max(2, int(4 * s)))
+                    cv2.line(frame, (px, py - int(9 * s)), (px, py + int(9 * s)), (120, 255, 140), max(2, int(4 * s)))
+            left = p.shield_until - now
+            if left > 0 and (left > 0.4 or int(now * 12) % 2 == 0):    # shield bubble (blinks before it ends)
+                cy = g - int(p.jump_offset) - int(105 * s * (1.0 - 0.3 * p.crouch_amt))
+                cv2.circle(frame, (p.x, cy), int(118 * s), p.accent, max(2, int(4 * s)))
+                cv2.circle(frame, (p.x, cy), int(108 * s), (255, 255, 255), max(1, int(1.5 * s)))
+        for wv in self.waves:                                            # sword waves
+            col = self.players[wv["owner"]].accent
+            cx, cy = int(wv["x"]), g - int(110 * s)
+            a0, a1 = (-70, 70) if wv["dir"] > 0 else (110, 250)
+            for k in range(3, 0, -1):                                    # fading trail
+                tx = cx - wv["dir"] * int(k * 22 * s)
+                cv2.ellipse(frame, (tx, cy), (int(26 * s), int(70 * s)), 0, a0, a1,
+                            tuple(int(c * (0.25 + 0.15 * (3 - k))) for c in col), max(2, int(5 * s)))
+            cv2.ellipse(frame, (cx, cy), (int(28 * s), int(74 * s)), 0, a0, a1, col, max(3, int(9 * s)))
+            cv2.ellipse(frame, (cx, cy), (int(28 * s), int(74 * s)), 0, a0, a1, (255, 255, 255), max(1, int(3 * s)))
         for p in (self.p1, self.p2):                                     # the players' hands
             for role, slot in p.hands.items():
                 pts = tuple(slot.trail)
@@ -827,17 +1082,19 @@ class Game:
                     for pt in slot.points:
                         cv2.circle(frame, pt, max(2, int(3 * s / 1.5)), (240, 240, 240), -1)
                     lx, ly = slot.points[0]
-                    label = f"{p.pid}P {'SKILL (later)' if role == 'skill' else 'HAND'}"
+                    label = f"{p.pid}P {'SKILL' if role == 'skill' else 'HAND'}"
                     if lost:
                         label += " (lost)"
-                    elif REQUIRE_OPEN_PALM and role == "main":
+                    elif REQUIRE_OPEN_PALM:
                         shape = hand_shape(slot, now)
                         label += " (open)" if shape == "open" else " (fist)" if shape == "fist" else ""
                     cv2.putText(frame, label, (lx - int(30 * s), ly + int(28 * s)),
                                 cv2.FONT_HERSHEY_SIMPLEX, .5 * s, col, thin)
-                    if role == "main" and now - p.action[1] < 0.5:   # the move the game just saw
-                        cv2.putText(frame, p.action[0], (lx - int(30 * s), ly + int(52 * s)),
-                                    cv2.FONT_HERSHEY_SIMPLEX, .6 * s, (255, 255, 255), max(1, int(2 * s)))
+                    shown = p.action if role == "main" else p.skill_action
+                    if now - shown[1] < (0.5 if role == "main" else 0.9):   # the move the game just saw
+                        cv2.putText(frame, shown[0], (lx - int(30 * s), ly + int(52 * s)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .6 * s,
+                                    (255, 255, 255) if not shown[0].endswith("s") else (160, 160, 175), max(1, int(2 * s)))
         for f in self.floaters:
             age = now - f["t"]
             size = .7 * s
@@ -845,9 +1102,9 @@ class Game:
             (tw, _), _ = cv2.getTextSize(f["text"], cv2.FONT_HERSHEY_SIMPLEX, size, th)
             cv2.putText(frame, f["text"], (int(f["x"] - tw / 2), int(f["y"] - age * 40 * s)),
                         cv2.FONT_HERSHEY_SIMPLEX, size, f["color"], th)
-        self.draw_hud(frame)
+        self.draw_hud(frame, now)
 
-    def draw_hud(self, frame):
+    def draw_hud(self, frame, now=None):
         s, w, h = self.scale, self.w, self.h
         font = cv2.FONT_HERSHEY_SIMPLEX
         bar_w, bar_h = int(w * 0.36), int(16 * s)
@@ -867,12 +1124,27 @@ class Game:
             (tw, _), _ = cv2.getTextSize(info, font, .5 * s, max(1, int(s)))
             ty = top + bar_h + int(20 * s)
             cv2.putText(frame, info, (x0 if p.pid == 1 else x0 + bar_w - tw, ty), font, .5 * s, p.accent, max(1, int(s)))
+            if now is not None:                                          # left-hand skills: ready or cooling down
+                bw, bh, gap = int(46 * s), int(16 * s), int(4 * s)
+                n = len(SKILLS)
+                bx = x0 + tw + int(14 * s) if p.pid == 1 else x0 + bar_w - tw - int(14 * s) - n * bw - (n - 1) * gap
+                for k, name in enumerate(SKILLS):
+                    x1 = bx + k * (bw + gap)
+                    wait = max(0.0, p.skill_ready[name] - now)
+                    ready = 1.0 - min(1.0, wait / SKILL_COOLDOWN[name])
+                    cv2.rectangle(frame, (x1, ty - bh + int(3 * s)), (x1 + bw, ty + int(3 * s)), (45, 35, 55), -1)
+                    cv2.rectangle(frame, (x1, ty - bh + int(3 * s)), (x1 + int(bw * ready), ty + int(3 * s)),
+                                  p.accent if wait == 0 else (90, 80, 110), -1)
+                    text = name.upper() if wait == 0 else f"{wait:.1f}"
+                    (lw, _), _ = cv2.getTextSize(text, font, .3 * s, 1)
+                    cv2.putText(frame, text, (x1 + bw // 2 - lw // 2, ty - int(1 * s)), font, .3 * s,
+                                (30, 25, 40) if wait == 0 else (230, 230, 240), max(1, int(s)))
         (tw, _), _ = cv2.getTextSize("VS", font, .9 * s, max(2, int(2 * s)))
         cv2.putText(frame, "VS", (w // 2 - tw // 2, top + bar_h), font, .9 * s, (230, 220, 245), max(2, int(2 * s)))
         hints = [
             "RIGHT hand: move L/R = walk  |  palm UP = jump  |  FIST DOWN = duck  |  flick WRIST = slash (ducking dodges)",
             "JUMP + flick = JUMP SLASH (ducking can't dodge)   |   DUCK + flick = LOW SLASH (only jumping dodges)",
-            "LEFT hand: skills (coming later)",
+            "LEFT hand:  open PUSH = WAVE  |  FIST UP = SHIELD  |  FIST SWIPE = DASH  |  open UP = HEAL  |  FIST DOWN = QUAKE",
         ]
         y = int(88 * s)
         for line in hints:
@@ -1128,8 +1400,12 @@ def make_input(me, hands, shapes, now, sens):
         msg["main"] = {"x": round(hands["main"][0], 4), "y": round(hands["main"][1], 4),
                        "wx": round(hs.wrist[0], 4), "wy": round(hs.wrist[1], 4), "ang": round(hs.angle, 2),
                        "open": is_open, "fist": is_fist, "age": round(min(now - hs.track_start, 99.0), 3)}
-    if "skill" in hands:
-        msg["skill"] = {"x": round(hands["skill"][0], 4), "y": round(hands["skill"][1], 4)}
+    ss = me.hands["skill"]
+    if "skill" in hands and ss.wrist is not None:            # the left hand (skills)
+        is_open, is_fist = shapes.get("skill", (False, False))
+        msg["skill"] = {"x": round(hands["skill"][0], 4), "y": round(hands["skill"][1], 4),
+                        "wx": round(ss.wrist[0], 4), "wy": round(ss.wrist[1], 4),
+                        "open": is_open, "fist": is_fist, "age": round(min(now - ss.track_start, 99.0), 3)}
     return msg
 
 
@@ -1149,6 +1425,14 @@ def apply_remote_input(game, p, msg, t):
         hands["main"] = (m["x"], m["y"])
     s = msg.get("skill")
     if s:
+        ss = p.hands["skill"]
+        if "wx" in s:
+            ss.wrist = (s["wx"], s["wy"])
+            if s.get("open"):
+                ss.open_seen = t
+            elif s.get("fist"):
+                ss.fist_seen = t
+            ss.track_start = t - s.get("age", 99.0)
         hands["skill"] = (s["x"], s["y"])
     game.handle_player(p, hands, t, msg.get("sens", 1.0))
 
@@ -1161,8 +1445,14 @@ def game_state(game, now):
             "x": round(p.x / game.w, 5), "hp": p.hp, "jo": round(p.jump_offset / game.h, 5), "air": not p.on_ground,
             "ca": round(p.crouch_amt, 3), "cr": p.crouching, "ak": p.attack_kind,
             "aa": round(min(now - p.attack_started, 99.0), 3), "fl": round(max(0.0, p.flash_until - now), 3),
-            "act": p.action[0], "acta": round(min(now - p.action[1], 99.0), 3)})
+            "act": p.action[0], "acta": round(min(now - p.action[1], 99.0), 3),
+            "sk": p.skill_action[0], "ska": round(min(now - p.skill_action[1], 99.0), 3),
+            "cd": [round(max(0.0, p.skill_ready[k] - now), 2) for k in SKILLS],
+            "sh": round(max(0.0, p.shield_until - now), 3), "da": round(max(0.0, p.dash_until - now), 3),
+            "dd": p.dash_dir, "qa": round(max(0.0, p.quake_at - now), 3) if p.quake_at > 0 else 0.0,
+            "qf": round(min(now - p.quake_fx, 99.0), 3), "hf": round(min(now - p.heal_fx, 99.0), 3)})
     return {"state": players, "win": game.winner.pid if game.winner is not None else 0,
+            "wv": [{"x": round(wv["x"] / game.w, 4), "d": wv["dir"], "o": wv["owner"]} for wv in game.waves],
             "fx": [{"s": f["text"], "x": round(f["x"] / game.w, 4), "y": round(f["y"] / game.h, 4),
                     "a": round(now - f["t"], 3), "c": list(f["color"])} for f in game.floaters]}
 
@@ -1180,27 +1470,20 @@ def apply_state(game, st, now):
         p.attack_started = now - d["aa"]
         p.flash_until = now + d["fl"]
         p.action = (d["act"], now - d["acta"])
+        p.skill_action = (d.get("sk", ""), now - d.get("ska", 99.0))
+        for k, wait in zip(SKILLS, d.get("cd", [0] * len(SKILLS))):
+            p.skill_ready[k] = now + wait
+        p.quake_at = now + d["qa"] if d.get("qa", 0.0) > 0 else -10.0
+        p.quake_fx = now - d.get("qf", 99.0)
+        p.heal_fx = now - d.get("hf", 99.0)
+        p.shield_until = now + d.get("sh", 0.0) if d.get("sh", 0.0) > 0 else -10.0
+        p.dash_until = now + d.get("da", 0.0) if d.get("da", 0.0) > 0 else -10.0
+        p.dash_dir = d.get("dd", 1)
     game.winner = game.players.get(st["win"])
+    game.waves = [{"x": wv["x"] * game.w, "dir": wv["d"], "owner": wv["o"], "born": now, "passed": True}
+                  for wv in st.get("wv", [])]
     game.floaters = [{"text": f["s"], "x": int(f["x"] * game.w), "y": int(f["y"] * game.h),
                       "t": now - f["a"], "color": tuple(f["c"])} for f in st["fx"]]
-
-
-def choose_mode():
-    """('host', None) or ('join', ip) from the command line, or by asking in the black window."""
-    args = [a for a in sys.argv[1:] if a.strip()]
-    if args and args[0].lower() in ("host", "1"):
-        return "host", None
-    if args and args[0].lower() in ("join", "2"):
-        if len(args) > 1:
-            return "join", args[1]
-        return "join", input("1P's IP (on 1P's screen) = ").strip()
-    say("1 = 開房間,我是 1P      2 = 加入房間,我是 2P", "1 = open a room (I am 1P)      2 = join a room (I am 2P)")
-    choice = input("1 / 2 : ").strip()
-    if choice == "2":
-        say("輸入 1P 畫面上顯示的 IP,例如 192.168.1.23", "Type the IP shown on 1P's screen, e.g. 192.168.1.23")
-        return "join", input("IP = ").strip()
-    return "host", None
-
 
 
 # =========================== how-to-play screen (Esc) ===========================
@@ -1231,14 +1514,18 @@ def _help_texts(pid, zh):
             "cards": [
                 ("前進 / 後退", "walk", "右手左右移動就會走路。" + fwd),
                 ("跳", "jump", "張開手掌（不是握拳）往上揮。"),
-                ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。蹲下可以閃過普通揮劍。"),
-                ("揮劍", "slash", "手腕在原地快速轉一下，像在揮劍。傷害 8。"),
-                ("跳劈", "jumpslash", "往上跳的同時甩手腕，或跳起來後在空中甩。蹲下閃不掉！傷害 12。"),
-                ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著的時候甩。只有跳起來才閃得掉。傷害 8。"),
+                ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。可以閃過普通揮劍。"),
+                ("揮劍", "slash", "手腕在原地快速轉一下。傷害 8。"),
+                ("跳劈", "jumpslash", "跳的同時甩手腕，或在空中甩。蹲下閃不掉！傷害 12。"),
+                ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著甩。只有跳起來閃得掉。傷害 8。"),
                 ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
-                ("左手", "skill", "之後放技能。現在左手舉起來也不會控制角色。"),
+                ("左手：劍氣", "wave", "左手張開往對手推。劍氣飛過去，傷害 10，跳起來可閃。冷卻 3.5 秒。"),
+                ("左手：護盾", "shield", "左手握拳往上舉。1.5 秒內擋下所有攻擊。冷卻 6 秒。"),
+                ("左手：衝刺", "dash", "左手握拳往左或往右快揮，就往那邊衝，衝的時候打不到你。冷卻 2.5 秒。"),
+                ("左手：治療", "heal", "左手張開往上舉。回復 15 HP。冷卻 12 秒。"),
+                ("左手：震地", "quake", "左手握拳往下砸。0.35 秒後地面震動，傷害 8，只有跳起來閃得掉。冷卻 8 秒。"),
             ],
-            "rules": "克制：普通揮劍 → 對手蹲下就閃過      跳劈 → 蹲下閃不掉      蹲劈 → 只有跳起來閃得掉",
+            "rules": "蹲下閃普通揮劍 · 跳起來閃蹲劈、劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
             "tips": "小技巧：站近一點讓手大一點 · 手掌朝鏡頭 · 光線打在正面 · 畫面下方會顯示鏡頭看到幾隻手",
         }
     if pid == 1:
@@ -1256,10 +1543,14 @@ def _help_texts(pid, zh):
             ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
             ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
             ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
-            ("HAND BACK TO THE MIDDLE", "reset", "Open hand moving down / fist moving up do nothing."),
-            ("LEFT HAND", "skill", "Skills later. For now it never moves your fighter."),
+            ("RESET HAND", "reset", "Open hand moving down / fist moving up do nothing: move your hand back."),
+            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. 10 damage, jump to dodge. 3.5 s cooldown."),
+            ("LEFT: SHIELD", "shield", "Left FIST raised UP. Blocks every attack for 1.5 s. 6 s cooldown."),
+            ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash that way, nothing hits you. 2.5 s cooldown."),
+            ("LEFT: HEAL", "heal", "Open left hand raised UP. Get 15 HP back. 12 s cooldown."),
+            ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN. The floor shakes 0.35 s later: 8 damage unless they jump. 8 s cooldown."),
         ],
-        "rules": "Normal slash: ducking dodges it    Jump slash: ducking can't dodge    Low slash: only jumping dodges",
+        "rules": "Duck: normal slash  ·  Jump: low slash, wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
         "tips": "Tips: stand close, palm toward the camera, light on your face, check 'camera sees N hands' at the bottom",
     }
 
@@ -1333,13 +1624,38 @@ def _draw_icon(d, kind, cx, cy, u, accent):
         flick(cx - 26 * u, cy - 4 * u, accent)
         arrow(cx + 56 * u, cy - 40 * u, cx + 56 * u, cy + 50 * u, accent)
     elif kind == "reset":
-        hand(cx - 50 * u, cy + 4 * u, grey)
-        arrow(cx - 10 * u, cy - 30 * u, cx - 10 * u, cy + 40 * u, grey)
+        hand(cx - 62 * u, cy + 4 * u, grey)
+        arrow(cx - 18 * u, cy - 30 * u, cx - 18 * u, cy + 40 * u, grey)
         hand(cx + 34 * u, cy + 4 * u, grey, fist=True)
-        arrow(cx + 74 * u, cy + 40 * u, cx + 74 * u, cy - 30 * u, grey)
-    elif kind == "skill":
-        hand(cx, cy + 4 * u, grey)
-        d.text((cx + 34 * u, cy - 56 * u), "?", fill=grey, font=_help_font(int(46 * u))[0])
+        arrow(cx + 80 * u, cy + 40 * u, cx + 80 * u, cy - 30 * u, grey)
+    elif kind == "wave":
+        hand(cx - 40 * u, cy + 6 * u, white)
+        arrow(cx - 4 * u, cy + 6 * u, cx + 40 * u, cy + 6 * u, accent)
+        for k in range(3):                                   # the flying wave
+            r = 30 * u + k * 9 * u
+            d.arc((cx + 46 * u - r, cy + 6 * u - r * 1.6, cx + 46 * u + r, cy + 6 * u + r * 1.6), start=-60, end=60,
+                  fill=accent, width=max(2, int((6 - 2 * k) * u)))
+    elif kind == "shield":
+        hand(cx, cy + 14 * u, white, fist=True)
+        arrow(cx + 52 * u, cy + 40 * u, cx + 52 * u, cy - 40 * u, accent)
+        d.ellipse((cx - 70 * u, cy - 62 * u, cx + 70 * u, cy + 78 * u), outline=accent, width=max(2, int(5 * u)))
+    elif kind == "heal":
+        hand(cx - 16 * u, cy + 14 * u, white)
+        arrow(cx + 48 * u, cy + 40 * u, cx + 48 * u, cy - 40 * u, accent)
+        g = (120, 255, 140)
+        d.line((cx + 70 * u, cy - 50 * u, cx + 94 * u, cy - 50 * u), fill=g, width=max(2, int(7 * u)))
+        d.line((cx + 82 * u, cy - 62 * u, cx + 82 * u, cy - 38 * u), fill=g, width=max(2, int(7 * u)))
+    elif kind == "quake":
+        hand(cx - 16 * u, cy - 6 * u, white, fist=True)
+        arrow(cx + 48 * u, cy - 40 * u, cx + 48 * u, cy + 40 * u, accent)
+        pts = [(cx - 90 * u + k * 22 * u, cy + 60 * u + (k % 2) * 12 * u) for k in range(9)]
+        d.line(pts, fill=accent, width=max(2, int(5 * u)))
+    elif kind == "dash":
+        hand(cx - 10 * u, cy + 4 * u, white, fist=True)
+        arrow(cx - 30 * u, cy + 56 * u, cx - 90 * u, cy + 56 * u, accent)
+        arrow(cx + 10 * u, cy + 56 * u, cx + 70 * u, cy + 56 * u, accent)
+        for k, yy in enumerate((-30, -6, 18)):               # speed lines
+            d.line((cx + 40 * u, cy + yy * u, cx + (80 - 10 * k) * u, cy + yy * u), fill=accent, width=max(2, int(4 * u)))
 
 
 def _wrap(d, text, font, width):
@@ -1367,14 +1683,20 @@ def build_help(width, height, pid):
     if key in _help_cache:
         return _help_cache[key]
     try:
-        from PIL import Image, ImageDraw
-    except ImportError:
-        _help_cache[key] = None
-        return None
+        pic = _build_help_picture(width, height, pid)
+    except Exception as exc:                            # e.g. an old Pillow: use the plain English list instead
+        print("help screen: using the simple version (" + repr(exc) + ")")
+        pic = None
+    _help_cache[key] = pic
+    return pic
+
+
+def _build_help_picture(width, height, pid):
+    from PIL import Image, ImageDraw
     u = min(width / 1920, height / 1080) * 1.0
     big, zh = _help_font(int(64 * u))
     mid = _help_font(int(30 * u))[0]
-    small = _help_font(int(22 * u))[0]
+    small = _help_font(int(20 * u))[0]
     t = _help_texts(pid, zh)
     accent = {1: (255, 220, 65), 2: (60, 170, 255)}.get(pid, (255, 220, 65))
     img = Image.new("RGB", (width, height), (16, 12, 30))
@@ -1387,7 +1709,7 @@ def build_help(width, height, pid):
     center(t["who"], 118 * u, mid, accent)
     center(t["keys"], 162 * u, small, (190, 190, 215))
 
-    cols, rows = 4, 2
+    cols, rows = 6, 2
     margin, gap = 60 * u, 24 * u
     top = 214 * u
     card_w = (width - 2 * margin - (cols - 1) * gap) / cols
@@ -1398,21 +1720,19 @@ def build_help(width, height, pid):
         dim = icon in ("reset", "skill")
         d.rounded_rectangle((x0, y0, x0 + card_w, y0 + card_h), radius=18 * u,
                             fill=(30, 25, 52) if dim else (40, 33, 70), outline=(85, 72, 140), width=max(1, int(2 * u)))
-        _draw_icon(d, icon, x0 + card_w / 2, y0 + 92 * u, u, accent)
-        ty = y0 + 168 * u
+        _draw_icon(d, icon, x0 + card_w / 2, y0 + 76 * u, u * 0.8, accent)
+        ty = y0 + 134 * u
         d.text((x0 + 22 * u, ty), title, font=mid, fill=(170, 170, 190) if dim else accent)
-        ty += 44 * u
+        ty += 42 * u
         for line in _wrap(d, desc, small, card_w - 44 * u):
-            if ty > y0 + card_h - 28 * u:
+            if ty > y0 + card_h - 30 * u:
                 break
             d.text((x0 + 22 * u, ty), line, font=small, fill=(225, 225, 240))
-            ty += 31 * u
+            ty += 28 * u
 
     center(t["rules"], height - 120 * u, mid, (255, 255, 255))
     center(t["tips"], height - 66 * u, small, (180, 180, 205))
-    pic = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-    _help_cache[key] = pic
-    return pic
+    return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
 
 
 def draw_help(frame, pid):
@@ -1464,18 +1784,142 @@ def load_custom_background(width, height):
     return None
 
 
+LAST_IP_FILE = Path(tempfile.gettempdir()) / "hand_fighter_last_ip.txt"
+_menu_cache = {}
+
+
+def mode_from_command_line():
+    """('host', None) / ('join', ip) if given when starting the game, else None (then the menu asks)."""
+    args = [a for a in sys.argv[1:] if a.strip()]
+    if args and args[0].lower() in ("host", "1"):
+        return "host", None
+    if args and args[0].lower() in ("join", "2") and len(args) > 1:
+        return "join", args[1]
+    return None
+
+
+def menu_frame(background, lines):
+    """A dark screen with centred lines [(chinese, english, size, (b, g, r))]; Chinese when a font is found."""
+    h, w = background.shape[:2]
+    key = (w, h, tuple(lines))
+    if key in _menu_cache:
+        return _menu_cache[key].copy()
+    frame = (background * 0.3).astype(np.uint8)
+    u = min(w / 1920, h / 1080)
+    try:
+        from PIL import Image, ImageDraw
+        img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        d = ImageDraw.Draw(img)
+        y = 0.16 * h
+        for zh, en, size, col in lines:
+            font, has_zh = _help_font(int(size * u))
+            text = zh if has_zh else en
+            if text:
+                d.text(((w - d.textlength(text, font=font)) / 2, y), text, font=font, fill=tuple(col[::-1]))
+            y += size * u * 1.7
+        frame = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+    except Exception:                                   # no Pillow: English with OpenCV's font
+        y = int(0.16 * h)
+        for _, en, size, col in lines:
+            th = max(1, int(size * u / 14))
+            (tw, _), _ = cv2.getTextSize(en, cv2.FONT_HERSHEY_SIMPLEX, size * u / 30, th)
+            cv2.putText(frame, en, (w // 2 - tw // 2, y + int(size * u)), cv2.FONT_HERSHEY_SIMPLEX, size * u / 30, col, th)
+            y += int(size * u * 1.7)
+    if len(_menu_cache) > 40:
+        _menu_cache.clear()
+    _menu_cache[key] = frame
+    return frame.copy()
+
+
+def window_closed():
+    try:
+        return cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
+    except cv2.error:
+        return True
+
+
+def start_menu(background):
+    """Pick 1P or 2P in the game window; 2P types 1P's IP here. Returns ('host', None), ('join', ip) or None."""
+    try:
+        last_ip = LAST_IP_FILE.read_text().strip()
+    except OSError:
+        last_ip = ""
+    yellow, blue, white, grey = (65, 220, 255), (255, 170, 60), (245, 245, 255), (175, 170, 195)
+    typed = None                                        # None = choosing 1 / 2, text = typing the IP
+    while True:
+        if typed is None:
+            frame = menu_frame(background, (
+                ("手勢格鬥 連線對戰", "HAND FIGHTER ONLINE", 72, white),
+                ("按 1：開房間（我是 1P，黃色）", "Press 1: open a room (I am 1P, yellow)", 44, yellow),
+                ("按 2：加入房間（我是 2P，藍色）", "Press 2: join a room (I am 2P, blue)", 44, blue),
+                ("", "", 20, grey),
+                ("1P 先開。兩台電腦要連同一個 Wi-Fi 或手機熱點。", "1P starts first. Both computers on the same Wi-Fi / phone hotspot.", 28, grey),
+                ("按 Q 離開", "Press Q to quit", 28, grey),
+            ))
+        else:
+            blink = "_" if int(time.monotonic() * 2) % 2 == 0 else " "
+            frame = menu_frame(background, (
+                ("加入房間（我是 2P）", "JOIN A ROOM (I am 2P)", 64, blue),
+                ("輸入 1P 畫面上顯示的 IP：", "Type the IP shown on 1P's screen:", 36, white),
+                (typed + blink, typed + blink, 72, (120, 255, 200)),
+                ("", "", 16, grey),
+                ("數字和點直接打，Backspace 刪除，Enter 連線，Esc 回上一頁", "digits and dots, Backspace = delete, Enter = connect, Esc = back", 28, grey),
+                ("（上次輸入的 IP 已經幫你填好）" if last_ip and typed == last_ip else "",
+                 "(last time's IP is already filled in)" if last_ip and typed == last_ip else "", 26, grey),
+            ))
+        cv2.imshow(WINDOW, frame)
+        key = cv2.waitKey(30) & 0xFF
+        if window_closed():
+            return None
+        if typed is None:
+            if key == ord("1"):
+                return "host", None
+            if key == ord("2"):
+                typed = last_ip
+            elif key in (ord("q"), ord("Q"), 27):
+                return None
+        else:
+            if (ord("0") <= key <= ord("9") or key == ord(".")) and len(typed) < 40:
+                typed += chr(key)
+            elif key == 8:                              # Backspace
+                typed = typed[:-1]
+            elif key in (13, 10) and typed:             # Enter
+                try:
+                    LAST_IP_FILE.write_text(typed)
+                except OSError:
+                    pass
+                return "join", typed
+            elif key == 27:                             # Esc: back
+                typed = None
+
+
+def show_message(background, lines):
+    """A message in the game window until a key is pressed (used for errors before the game starts)."""
+    frame = menu_frame(background, lines + (("", "", 20, (0, 0, 0)), ("按任意鍵關閉", "press any key to close", 28, (175, 170, 195))))
+    while True:
+        cv2.imshow(WINDOW, frame)
+        if (cv2.waitKey(50) & 0xFF) != 255 or window_closed():
+            return
+
+
 def main() -> None:
-    mode, host_ip = choose_mode()
-    hosting = mode == "host"
     try:
         width = ctypes.windll.user32.GetSystemMetrics(0)
         height = ctypes.windll.user32.GetSystemMetrics(1)
     except (AttributeError, OSError):
         width, height = 1280, 720
+    background = make_background(width, height)
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    choice = mode_from_command_line() or start_menu(background)     # 1P or 2P, picked in the game window
+    if choice is None:
+        cv2.destroyAllWindows()
+        return
+    mode, host_ip = choice
+    hosting = mode == "host"
     game = Game(width, height)
     scale = game.scale
     me = game.p1 if hosting else game.p2
-    background = make_background(width, height)
     frame = np.empty_like(background)
 
     if hosting:
@@ -1483,9 +1927,12 @@ def main() -> None:
         try:
             link = HostLink(PORT)
         except OSError:
-            say(f"開不了房間:port {PORT} 被佔用了(遊戲是不是已經開著了?關掉再開,或把 PORT 改成別的數字,兩台都要改)",
-                f"Can't open the room: port {PORT} is in use (is the game already running? close it, or change PORT on both computers)")
-            input("Enter = close")
+            show_message(background, (
+                ("開不了房間", "Can't open the room", 64, (80, 80, 255)),
+                (f"port {PORT} 被佔用了：遊戲是不是已經開著了？", f"port {PORT} is in use: is the game already running?", 34, (245, 245, 255)),
+                ("關掉再開一次，或把檔案裡的 PORT 改成別的數字（兩台都要改）", "Close it and try again, or change PORT in the file (on both computers)", 30, (175, 170, 195)),
+            ))
+            cv2.destroyAllWindows()
             return
         say(f"房間開好了。叫 2P 輸入這個 IP: {my_ip}   (Windows 防火牆跳出來要按允許)",
             f"Room open. 2P types this IP: {my_ip}   (allow Python if Windows Firewall asks)")
@@ -1787,4 +2234,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:                                   # keep the window open so the error can be read
+        import traceback
+        traceback.print_exc()
+        try:
+            input("\n出錯了:把上面的錯誤訊息截圖傳給我。按 Enter 關閉。 (Error above - press Enter to close)")
+        except (EOFError, UnicodeEncodeError):
+            pass
