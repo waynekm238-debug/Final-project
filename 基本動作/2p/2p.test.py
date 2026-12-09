@@ -12,9 +12,13 @@ Can't connect? Both on the same Wi-Fi (school Wi-Fi often blocks this: use a pho
 Python when Windows Firewall asks (tick private AND public networks), check the IP.
 
 RIGHT hand (does everything)
-  move left / right ........ walk
-  palm OPEN, move UP ....... jump (any hand that is not a fist)
-  FIST, move DOWN .......... duck (dodges the slash); bring the hand back up to stand
+  move left / right ........ walk (small shaking is ignored: the hand must move a bit first)
+  flip it over ............. turn around (back of the hand to the camera); flip it back = turn back
+  palm OPEN, move UP ....... jump (any hand that is not a fist): 1 unit high, just onto a stone or platform
+                             in the air: hand down a bit, then UP again = DOUBLE JUMP (1 more unit)
+  FIST, move DOWN .......... duck: the body is 0.5 tall (dodges the slash, fits under low things); hand back up = stand
+  Stone and platforms are SOLID: you can't walk into them or jump up through them from below.
+  Hit boxes: a body is 1 tall (0.5 ducking), a sword wave 0.5; feet 0.5 up = jumped over low attacks.
   flick the WRIST .......... sword slash (turn the palm quickly, like swinging a sword)
   (open palm down / fist up do nothing, so you can move your hand back to the middle)
 
@@ -22,16 +26,23 @@ RIGHT hand (does everything)
   JUMP + flick ............. JUMP SLASH: chops down from above, ducking does NOT dodge it (12 damage)
   DUCK + flick ............. LOW SLASH: sweeps the legs, only JUMPING dodges it (8 damage)
   normal slash ............. ducking dodges it (8 damage)
-LEFT hand
-  skills - not added yet. The game already follows it, so it never moves your fighter.
+LEFT hand (skills; it never walks / jumps / slashes)
+  open hand PUSHED at the enemy ... SWORD WAVE: flies 4 units, 10 damage (jump over it; from the air: duck)
+  FIST up ......................... SHIELD: blocks everything for 1.5 s
+  FIST swiped left / right ........ DASH: 5 units that way, nothing hits you meanwhile
+  open hand up .................... HEAL: +15 HP
+  FIST slammed down ............... QUAKE: the floor shakes 3 units around you 0.35 s later, 8 damage (jump)
 
 Background: put a picture called background.png in the same folder and the game uses it
 (its floor at about 82 % of the height, where the fighters stand).
 
-Keys: Esc how to play, S sliders, R restart, Q quit.
+Maps: 1P picks one of four after opening the room (1-4, or <- -> and Enter); M changes it during the game.
+
+Keys: Esc how to play, M map (1P), S sliders, R restart, Q quit.
 """
 
 import ctypes
+import faulthandler
 from collections import deque
 import json
 import math
@@ -40,6 +51,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 import tempfile
 from urllib.request import urlretrieve
@@ -104,7 +116,28 @@ SWIPE_MIN_Y = 0.08          # (only used by the skills / guard add-ons)
 SWIPE_MAX_SECONDS = 0.45
 JUMP_MIN_Y = 0.07           # the open hand moves up this much (part of the picture height) -> jump
 GESTURE_COOLDOWN = 0.25     # per hand: ignore gestures briefly so the hand coming back doesn't count (was 0.35)
-MOVE_GAIN = 1.3             # walking: the hand moving across the whole camera picture walks MAP_W x this many units
+MOVE_GAIN = 1.0             # walking: the hand moving across the whole camera picture walks MAP_W x this many units
+                            # (1.0 = 15 units = the whole map; 1/10 of the picture = 1.5 units)
+WALK_MAX_SPEED = 8.0        # walking never goes faster than this (units per second); the fighter walks the
+                            # hand's distance smoothly, every screen frame, instead of in jumps
+WALK_BACKLOG = 3.0          # at most this much walking (units) can be waiting (a very fast hand move)
+WALK_GLITCH = 0.2           # the hand "moving" more than this (part of the picture) between two looks = the camera
+                            # lost track for a moment: not walking
+WALK_DEADZONE = 0.015       # ANTI-SHAKE: the hand must move more than this (part of the picture) before the fighter
+                            # walks. A hand held still always shakes a little (and so does the camera's tracking):
+                            # that is ignored, so the fighter doesn't twitch
+FACE_DEADZONE = 0.3         # the fighters turn to face each other only when one is clearly (units) on the other side,
+                            # so they don't flicker left / right when they are close or above each other
+TURN_HOLD = 0.15            # right hand flipped over for this long (seconds) = turn around (flip it back = turn back)
+HAND_SIDE_MIN = 0.25        # how flat the palm / the back must face the camera to count (0 = edge-on, 1 = flat)
+NORMAL_SIDE = -1            # -1: palm to the camera = normal, back of the hand = turned around
+                            # (if it is the wrong way round on your camera, use 1)
+SCREEN_FPS = 60             # the screen draws this often, whatever speed the camera has (the camera has its own thread)
+CAMERA_GIVE_UP = 5.0        # no picture from the camera for this long (seconds) = it really stopped (a webcam often
+                            # fails a few reads while it starts up: those are just tried again)
+CAMERA_THREAD = True        # True: the camera has its own thread (it opens, reads and closes the camera there), so the
+                            # screen runs at SCREEN_FPS. False: the camera is read like in the older versions (the
+                            # screen waits for each camera picture). If the game ever closes by itself, try False.
 WRIST_SWING_DEG = 30        # the sword hand turns this many degrees within SLASH_WINDOW -> slash
 DUCK_MIN_Y = 0.07           # the fist moves down this much -> duck
 STAND_RISE = 0.05           # while ducking, the hand coming back up this much -> stand up
@@ -122,13 +155,49 @@ MAP_W = 15.0                # the whole map is 15 units long ...
 MAP_H = 4.0                 # ... and 4 units tall. All of it fits on the screen (1 unit = 128 px on 1920 x 1080)
 PLAYER_W = 1.0              # a player is 1 unit wide (two players can't overlap) ...
 PLAYER_H = 1.0              # ... and 1 unit tall
+CROUCH_H = 0.5              # ducking: the body is only 0.5 tall (normal slashes and air waves go over it,
+                            # and you fit under low platforms)
+PLATFORM_T = 0.2            # floating platforms are this thick. Everything is SOLID: you can't walk into it,
+                            # can't jump up through it (your head bumps) and you can stand on it
+AIR_JUMPS = 1               # jumps you get in the air: 1 = double jump
+DOUBLE_JUMP_DIP = 0.03      # double jump = in the air, the open hand goes DOWN a bit, then UP again
+STEP_UP = 0.35              # walking up a step this high (or lower) happens by itself; higher ones you jump onto
+SLASH_REACH_UP = 1.8        # a slash reaches a body this far above / below you (units)
+LAVA_DMG = 3                # standing in lava: this much damage ...
+LAVA_TICK = 0.4             # ... every this many seconds
+
+# ---------------- the four maps (units: x from the left end, top = height of the top surface) ----------------
+#   block    = solid stone from the floor up to "top": stand on it; it stops you (and sword waves) from the side
+#   platform = thin floating platform: jump up through it from below, land on it from above
+#   lava     = floor that hurts while you stand in it
+MAPS = [
+    {"name": "競技場", "en": "ARENA", "start": (4.2, 10.8),
+     "desc": "平坦的地面，面對面決勝負。", "desc_en": "Flat ground: face to face.",
+     "terrain": []},
+    {"name": "空中平台", "en": "SKY PLATFORMS", "start": (4.2, 10.8),
+     "desc": "平台是實心的。兩邊高 2 格要連跳上去，中間高 2.6 格。",
+     "desc_en": "Solid platforms: the side ones are 2 high (double jump from beside them), the middle one 2.6.",
+     "terrain": [("platform", 2.0, 5.0, 2.0), ("platform", 10.0, 13.0, 2.0), ("platform", 6.3, 8.7, 2.6)]},
+    {"name": "山丘", "en": "HILL", "start": (3.0, 12.0),
+     "desc": "中間是高地，走上台階就到；兩邊 1 格高的石柱可以跳上去，還能擋劍氣。",
+     "desc_en": "High ground in the middle (walk up the steps); 1-high stone pillars block waves - jump onto them.",
+     "terrain": [("block", 4.5, 5.5, 0.3), ("block", 5.5, 9.5, 0.6), ("block", 9.5, 10.5, 0.3),
+                 ("block", 1.3, 1.8, 1.0), ("block", 13.2, 13.7, 1.0)]},
+    {"name": "熔岩", "en": "LAVA", "start": (2.0, 13.0),
+     "desc": "熔岩會一直扣血。上面的平台是實心的，跳上去走過去。",
+     "desc_en": "Lava burns while you stand in it - cross on the platforms above. A stone block in the middle.",
+     "terrain": [("lava", 3.5, 5.5, 0.0), ("lava", 9.5, 11.5, 0.0), ("platform", 3.3, 5.7, 1.0),
+                 ("platform", 9.3, 11.7, 1.0), ("block", 6.8, 8.2, 0.5)]},
+]
 
 # ---------------- combat ----------------
 MAX_HP = 100
 SLASH_DMG = 8               # normal slash (ducking dodges it)
 JUMP_SLASH_DMG = 12         # jump + slash: chops from above, ducking does NOT dodge it
 LOW_SLASH_DMG = 8           # duck + slash: sweeps the legs, only jumping dodges it
-LOW_DODGE_HEIGHT = 0.35     # in the air higher than this (units) -> the low slash misses
+JUMP_DODGE_HEIGHT = 0.5     # feet this high above where you stand (units) = you jumped OVER the low attacks:
+                            # low slash, ground quake (and a ground sword wave, which is 0.5 tall)
+LOW_DODGE_HEIGHT = JUMP_DODGE_HEIGHT
 COMBO_TURN_DEG = 35         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
 COMBO_GRACE = 0.3           # after a jump / duck starts, a flick that finishes within this time still makes the combo
 COMBO_WAIT = 0.15           # flick while the hand starts moving up / down: wait this long to see if it's a combo
@@ -141,19 +210,24 @@ SKILL_RAISE_Y = 0.08        # the left hand moves up / down this much -> shield,
 SKILL_GAP = 0.4             # after a skill, no other skill for this long
 WAVE_COOLDOWN = 3.5         # SWORD WAVE: open left hand PUSHED toward the enemy -> a wave flies at them
 WAVE_DMG = 10
-WAVE_SPEED = 13.5           # units per second (crosses the whole map in about 1 second)
-WAVE_DODGE_HEIGHT = 0.55    # in the air higher than this (units) -> the wave flies under you
+WAVE_SPEED = 13.5           # units per second
+WAVE_RANGE = 4.0            # a sword wave flies this far (units) from your sword, then it's gone
+WAVE_H = 0.5                # a sword wave is 0.5 tall, starting at the feet of whoever fired it; it hits a body it touches
+                            # (from the ground: jump 0.5 to clear it, ducking doesn't help; from the air: duck under it)
+WAVE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # fired with the feet this high = AIR WAVE (ducking gets under it)
 SHIELD_COOLDOWN = 6.0       # SHIELD: left FIST raised UP -> blocks every slash and wave for SHIELD_TIME
 SHIELD_TIME = 1.5
 DASH_COOLDOWN = 2.5         # DASH: left FIST swiped left / right -> dash that way, nothing can hit you meanwhile
-DASH_TIME = 0.18
-DASH_SPEED = 21.0           # units per second while dashing (a dash goes about 3.8 units)
+DASH_DIST = 5.0             # a dash goes exactly this far (units), unless stone or the other player stops it
+DASH_SPEED = 25.0           # units per second while dashing ...
+DASH_TIME = DASH_DIST / DASH_SPEED   # ... so a dash takes 0.2 s
 HEAL_COOLDOWN = 12.0        # HEAL: open left hand raised UP -> get HEAL_HP back
 HEAL_HP = 15
-QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the whole floor shakes
+QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the floor shakes around you
 QUAKE_DMG = 8
 QUAKE_DELAY = 0.35          # time to see it coming and jump
-QUAKE_DODGE_HEIGHT = 0.35   # in the air higher than this (units) when it lands -> no damage
+QUAKE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # in the air this high (units) when it lands -> no damage
+QUAKE_RANGE = 3.0           # the shock runs this far to each side of you (units); farther away it misses
 # Skills in the AIR:  wave = flies at your height (the other one must DUCK, jumping doesn't help)
 #                     quake = you slam straight down and the floor shakes when you land
 #                     dash = you hang in the air while dashing;  shield / heal = the same as on the ground
@@ -170,8 +244,9 @@ SKILL_COOLDOWN = {"wave": WAVE_COOLDOWN, "shield": SHIELD_COOLDOWN, "dash": DASH
 ATTACK_SECONDS = 0.42       # time between slashes (was 0.55)
 SLASH_REACH = 1.1           # the sword reaches this far past the front of your body (units)
 KNOCKBACK = 0.2             # a hit pushes the other player back this far (units)
-JUMP_RISE_SPEED = 8.0       # units per second: a jump goes about 1.6 units high, 0.8 s in the air
+JUMP_HEIGHT = 1.2           # a jump goes this high (units): just onto a 1-unit block or platform, never 2
 JUMP_GRAVITY = 20.0         # units per second per second
+JUMP_RISE_SPEED = math.sqrt(2 * JUMP_GRAVITY * JUMP_HEIGHT)   # about 6.9 units per second, 0.7 s in the air
 
 P1_ACCENT = (65, 220, 255)  # yellow (BGR)
 P2_ACCENT = (255, 170, 60)  # blue (BGR)
@@ -249,6 +324,19 @@ def hand_angle(lm) -> float:
     return math.degrees(math.atan2(ky - lm[0].y, -(kx - lm[0].x) * 4 / 3))   # mirrored, camera is 4:3
 
 
+def hand_side(lm) -> int:
+    """Which side of the RIGHT hand the camera sees: -1 the palm, +1 the back, 0 can't tell (edge-on).
+    (wrist -> index knuckle) x (wrist -> little-finger knuckle): flipping the hand over flips its sign,
+    turning the hand around in the picture doesn't change it."""
+    ax, ay = (lm[5].x - lm[0].x) * 4 / 3, lm[5].y - lm[0].y          # (camera picture, not mirrored; it is 4:3)
+    bx, by = (lm[17].x - lm[0].x) * 4 / 3, lm[17].y - lm[0].y
+    n = math.hypot(ax, ay) * math.hypot(bx, by)
+    if n < 1e-9:
+        return 0
+    s = (ax * by - ay * bx) / n
+    return 1 if s > HAND_SIDE_MIN else -1 if s < -HAND_SIDE_MIN else 0
+
+
 SWING_ARCS = {"normal": (-135, 40), "jump": (-170, 80), "low": (-15, 70)}   # sword angle from -> to (degrees)
 
 
@@ -313,6 +401,269 @@ def draw_stick_fighter(frame, x, ground_y, scale, phase, attacking, facing=1, cr
     cv2.circle(frame, hilt, max(2, int(7 * scale)), (75, 65, 100), -1)
 
 
+def draw_terrain(frame, terrain, sx, sy, U, now):
+    """Stone blocks, floating platforms and lava. sx / sy turn units into pixels."""
+    floor = sy(0.0)
+    for t in terrain:
+        x0, x1 = sx(t["x0"]), sx(t["x1"])
+        if t["kind"] == "block":
+            top = sy(t["top"])
+            cv2.rectangle(frame, (x0, top), (x1, floor), (72, 62, 92), -1)
+            for k in range(1, int(t["top"] / 0.3) + 1):                  # stone layers
+                yy = sy(t["top"] - k * 0.3)
+                if yy < floor:
+                    cv2.line(frame, (x0, yy), (x1, yy), (58, 50, 76), max(1, int(0.02 * U)))
+            cv2.rectangle(frame, (x0, top), (x1, floor), (120, 104, 150), max(1, int(0.03 * U)))
+            cv2.line(frame, (x0, top), (x1, top), (185, 170, 215), max(2, int(0.05 * U)))
+        elif t["kind"] == "platform":
+            top = sy(t["top"])
+            th = max(3, int(PLATFORM_T * U))                                # (as thick as it is solid)
+            cv2.rectangle(frame, (x0, top), (x1, top + th), (98, 82, 132), -1)
+            cv2.line(frame, (x0, top), (x1, top), (210, 198, 240), max(2, int(0.04 * U)))
+            for xx in (x0 + th, x1 - th):                                  # little glowing ends
+                cv2.circle(frame, (xx, top + th // 2), max(2, th // 2), (190, 170, 255), -1)
+        else:                                                              # lava
+            top = floor - max(3, int(0.08 * U))
+            cv2.rectangle(frame, (x0, top), (x1, floor + max(3, int(0.12 * U))), (20, 75, 230), -1)
+            n = max(2, int((t["x1"] - t["x0"]) * 3))
+            for k in range(n):                                             # bubbles
+                bx = x0 + int((k + 0.5) / n * (x1 - x0))
+                ph = (now * 1.7 + k * 0.37) % 1.0
+                cv2.circle(frame, (bx, top - int(ph * 0.25 * U)), max(2, int((1 - ph) * 0.05 * U)), (60, 170, 255), -1)
+            cv2.line(frame, (x0, top), (x1, top), (90, 205, 255), max(2, int(0.04 * U)))
+
+
+def map_preview(map_id, w, h):
+    """A small picture of a map (for the map select screen)."""
+    img = np.full((h, w, 3), (46, 34, 60), np.uint8)
+    U = min(w / (MAP_W + 0.6), h * 0.8 / MAP_H)
+    left, floor = (w - MAP_W * U) / 2, int(h * 0.88)
+    sx = lambda x: int(left + x * U)
+    sy = lambda yy: int(floor - yy * U)
+    cv2.rectangle(img, (0, floor), (w, h), (38, 30, 46), -1)
+    cv2.line(img, (0, floor), (w, floor), (110, 80, 140), max(1, int(0.04 * U)))
+    m = MAPS[map_id]
+    draw_terrain(img, [{"kind": k, "x0": a, "x1": b, "top": c} for k, a, b, c in m["terrain"]], sx, sy, U, 0.3)
+    for x, col in zip(m["start"], (P1_ACCENT, P2_ACCENT)):              # where 1P and 2P start
+        gy = 0.0
+        for k, a, b, c in m["terrain"]:
+            if k == "block" and a < x < b:
+                gy = max(gy, c)
+        cv2.rectangle(img, (sx(x) - int(0.25 * U), sy(gy + 1.0)), (sx(x) + int(0.25 * U), sy(gy)), col, -1)
+    return img
+
+
+def choose_map(background, current=0, cancel_ok=False):
+    """Map select screen in the game window: 1-4 picks a map, <- / -> and Enter also work.
+    Returns the map number (0-3), or None for Q (quit). With cancel_ok, Esc keeps the current map."""
+    h, w = background.shape[:2]
+    sel = current
+    cache = {}
+    while True:
+        if sel not in cache:
+            frame = (background * 0.3).astype(np.uint8)
+            u = min(w / 1920, h / 1080)
+            cw, gap = int((w - 2 * 60 * u - 3 * 30 * u) / 4), int(30 * u)
+            ph = int(cw * 0.42)
+            y0 = int(250 * u)
+            for i in range(len(MAPS)):
+                x0 = int(60 * u) + i * (cw + gap)
+                frame[y0:y0 + ph, x0:x0 + cw] = map_preview(i, cw, ph)
+                col = (90, 230, 255) if i == sel else (110, 95, 140)
+                cv2.rectangle(frame, (x0 - 3, y0 - 3), (x0 + cw + 3, y0 + int(ph * 1.9) + 3), col, max(2, int((6 if i == sel else 2) * u)))
+            lines = [("選擇地圖", "CHOOSE A MAP", 64, (255, 255, 255), w // 2, int(70 * u), True),
+                     ("按 1 ~ 4 直接選，或用 ← → 再按 Enter" + ("　　Esc 取消" if cancel_ok else "") + "　　Q 離開",
+                      "Press 1-4, or <- -> and Enter" + ("   Esc: cancel" if cancel_ok else "") + "   Q: quit",
+                      30, (190, 185, 215), w // 2, int(160 * u), True)]
+            for i, m in enumerate(MAPS):
+                x0 = int(60 * u) + i * (cw + gap)
+                lines.append((f"{i + 1}  {m['name']}", f"{i + 1}  {m['en']}", 40, (90, 230, 255) if i == sel else (240, 240, 250),
+                              x0 + int(10 * u), y0 + ph + int(20 * u), False))
+                lines.append((m["desc"], m["desc_en"], 24, (200, 195, 220), x0 + int(10 * u), y0 + ph + int(80 * u), False, cw - int(20 * u)))
+            try:
+                from PIL import Image, ImageDraw
+                img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                d = ImageDraw.Draw(img)
+                for item in lines:
+                    zh, en, size, col, x, y, centred = item[:7]
+                    font, has_zh = _help_font(int(size * u))
+                    text = zh if has_zh else en
+                    if len(item) > 7:                                    # wrap the description into the card
+                        for row in _wrap(d, text, font, item[7]):
+                            d.text((x, y), row, font=font, fill=tuple(col[::-1]))
+                            y += int(size * u * 1.45)
+                        continue
+                    if centred:
+                        x -= d.textlength(text, font=font) / 2
+                    d.text((x, y), text, font=font, fill=tuple(col[::-1]))
+                frame = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+            except Exception:                                            # no Pillow: English with OpenCV
+                for item in lines:
+                    en, size, col, x, y, centred = item[1], item[2], item[3], item[4], item[5], item[6]
+                    sc = size * u / 34
+                    (tw, _), _ = cv2.getTextSize(en, cv2.FONT_HERSHEY_SIMPLEX, sc, 1)
+                    cv2.putText(frame, en[:60], (int(x - tw / 2) if centred else x, y + int(size * u)),
+                                cv2.FONT_HERSHEY_SIMPLEX, sc, col, max(1, int(2 * u)))
+            cache[sel] = frame
+        cv2.imshow(WINDOW, cache[sel])
+        key = cv2.waitKeyEx(30)
+        try:
+            if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                return None
+        except cv2.error:
+            return None
+        if key == -1:
+            continue
+        low = key & 0xFF
+        if ord("1") <= low <= ord(str(len(MAPS))) and key < 256:
+            return low - ord("1")
+        if key in (2424832, 65361, 81) or (key < 256 and low in (ord("a"), ord("A"))):     # left arrow / A
+            sel = (sel - 1) % len(MAPS)
+        elif key in (2555904, 65363, 83) or (key < 256 and low in (ord("d"), ord("D"))):   # right arrow / D
+            sel = (sel + 1) % len(MAPS)
+        elif low in (13, 10) and key < 256:
+            return sel
+        elif low == 27 and cancel_ok:
+            return current
+        elif low in (ord("q"), ord("Q")) and key < 256:
+            return None
+
+
+def open_camera():
+    """Open the webcam at CAMERA_SIZE (DirectShow on Windows: the default sometimes fails and the game closes at once)."""
+    camera = cv2.VideoCapture(0, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(0)
+    if not camera.isOpened():
+        camera = cv2.VideoCapture(0)
+    camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_SIZE[0])
+    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_SIZE[1])
+    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return camera
+
+
+class CameraReader:
+    """The camera. With CAMERA_THREAD it lives in its own thread - opened, read and closed only there (webcam drivers
+    on Windows don't like being used from two threads) - so the screen never waits for it: the game moves and draws
+    SCREEN_FPS times a second even when the camera only gives 15 pictures a second (a dark room).
+    Without CAMERA_THREAD, latest() reads the camera right there, like the older versions."""
+
+    def __init__(self, threaded=True):
+        self.threaded = threaded
+        self.lock = threading.Lock()
+        self.frame, self.count, self.ok, self.fps = None, 0, True, 0.0
+        self.camera, self.open_ok, self.opened = None, False, threading.Event()
+        self.failing_since, self.last = None, 0.0
+        self.running = True
+        self.thread = None
+        if threaded:
+            self.thread = threading.Thread(target=self._run, name="camera", daemon=True)
+            self.thread.start()
+        else:
+            self._open()
+
+    def _open(self):
+        try:
+            self.camera = open_camera()
+            self.open_ok = bool(self.camera.isOpened())
+        except cv2.error:
+            self.open_ok = False
+        self.opened.set()
+
+    def wait_open(self, timeout=20.0):
+        """True when the camera opened."""
+        self.opened.wait(timeout)
+        return self.open_ok
+
+    def _read_once(self):
+        """Read one picture. A webcam often fails a few reads while it starts: those are tried again; only after
+        CAMERA_GIVE_UP seconds without any picture does it count as stopped (returns False)."""
+        try:
+            ok, frame = self.camera.read()
+        except cv2.error:
+            ok, frame = False, None
+        now = time.monotonic()
+        if not ok or frame is None:
+            if self.failing_since is None:
+                self.failing_since = now
+            if now - self.failing_since > CAMERA_GIVE_UP:
+                with self.lock:
+                    self.ok = False
+                return False
+            return True
+        self.failing_since = None
+        with self.lock:
+            self.frame, self.count = frame, self.count + 1
+        if self.last:
+            self.fps = 0.9 * self.fps + 0.1 / max(1e-3, now - self.last)
+        self.last = now
+        return True
+
+    def _run(self):
+        self._open()
+        try:
+            if not self.open_ok:
+                return
+            while self.running:
+                before = self.count
+                if not self._read_once():
+                    return
+                if self.count == before:
+                    time.sleep(0.05)                    # (no picture this time: a moment before trying again)
+        finally:
+            if self.camera is not None:
+                self.camera.release()                   # (closed in the same thread that opened it)
+
+    def latest(self):
+        """(camera still works, the newest picture or None if none came yet, its number)"""
+        if not self.threaded and self.ok and self.open_ok:
+            self._read_once()                           # the older way: wait for the camera here
+        with self.lock:
+            return self.ok, self.frame, self.count
+
+    def stop(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+        elif self.camera is not None:
+            self.camera.release()
+
+
+CRASH_LOG = Path(__file__).resolve().with_name("crash_log.txt")
+EXIT = {"why": "?", "old_camera_auto": False}  # why the game ended (written to crash_log.txt)
+
+
+def earlier_run_closed_by_itself():
+    """True if crash_log.txt has a run with the camera thread that never got to 'closed' (the game vanished)."""
+    try:
+        text = CRASH_LOG.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    runs = text.split("\n===== ")[1:]
+    return any("CAMERA_THREAD=True" in run.split("\n")[0] and "\nclosed" not in run for run in runs)
+
+
+def start_crash_log():
+    """If the game ever closes by itself, crash_log.txt (next to this file) says where it was: send it to us.
+    It also catches crashes inside the camera / hand-tracking libraries, which close the game without any message."""
+    try:
+        if CRASH_LOG.exists() and CRASH_LOG.stat().st_size > 500_000:          # keep it small
+            CRASH_LOG.write_text(CRASH_LOG.read_text(encoding="utf-8", errors="replace")[-100_000:], encoding="utf-8")
+        log = open(CRASH_LOG, "a", encoding="utf-8")
+        auto = " (auto: the game closed by itself before with the camera thread)" if EXIT["old_camera_auto"] else ""
+        log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}  {Path(__file__).name} started  "
+                  f"(python {sys.version.split()[0]}, opencv {cv2.__version__}, CAMERA_THREAD={CAMERA_THREAD}{auto}) =====\n")
+        log.flush()
+        faulthandler.enable(file=log, all_threads=True)
+
+        def thread_error(args):
+            log.write(f"error in thread {args.thread.name if args.thread else '?'}:\n")
+            traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=log)
+            log.flush()
+        threading.excepthook = thread_error
+        return log
+    except OSError:
+        return None
+
+
 class HandSlot:
     """Tracking state for one hand of one player."""
 
@@ -331,6 +682,8 @@ class HandSlot:
         self.fist_seen = -10.0          # last time this hand was seen as a fist
         self.wrist = None               # wrist position this frame (set in main)
         self.angle = None               # palm angle this frame (set in main)
+        self.side = 0                   # -1 palm / +1 back of the hand to the camera / 0 edge-on (set in main)
+        self.walk_anchor = None         # anti-shake: where the hand counts as being for walking
         self.prev_wrist = None
         self.prev_angle = None
         self.prev_angle_time = -10.0
@@ -345,18 +698,34 @@ class HandSlot:
 class Player:
     def __init__(self, pid, facing, accent, start_x):
         self.pid = pid
+        self.start_facing = facing
         self.facing = facing
         self.accent = accent
         self.start_x = start_x
         self.reset()
 
     def reset(self):
+        self.turned = False             # turned around with the right hand (faces away from the other player)
+        self.turn_want, self.turn_since = False, -10.0
+        self.toward = self.start_facing # the way to the other player
         self.x = self.start_x
+        self.prev_x = self.start_x      # where it was last frame (to see what it walked into)
+        self.ground = 0.0               # height of the surface under the feet (units)
+        self.facing = self.start_facing
+        self.lava_next = 0.0            # next time standing in lava hurts
         self.hp = MAX_HP
         self.jump_offset = 0.0
         self.jump_vy = 0.0
         self.crouching = False
         self.crouch_amt = 0.0
+        self.low_ceiling = False        # squeezed under something lower than a standing body: stays ducked
+        self.walk_left = 0.0            # walking still to do (units): update() walks it smoothly ...
+        self.walk_rate = 0.0            # ... at this speed (units per second): done by the next look at the hand
+        self.walk_spread = 1.0 / 30     # time between two looks at the hand (seconds, smoothed)
+        self.net_x, self.net_feet, self.shown_feet = self.x, 0.0, 0.0   # (2P's computer: 1P's latest update)
+        self.air_jumps = AIR_JUMPS      # double jumps left (back to AIR_JUMPS on landing)
+        self.jump_hand_top = 0.0        # highest the right hand got since the last jump ...
+        self.jump_hand_dipped = False   # ... and whether it came down a bit since (needed for a double jump)
         self.duck_low = 0.0             # lowest wrist position while ducking
         self.stood_at = -10.0
         self.attack_started = -10.0
@@ -371,6 +740,7 @@ class Player:
         self.shield_until = -10.0
         self.dash_until = -10.0
         self.dash_dir = 1
+        self.dash_left = 0.0            # how much of the dash is still to go (units)
         self.quake_at = -10.0           # when this player's ground quake lands (-10 = none coming)
         self.quake_fx = -10.0           # when it landed (for the shock on the floor)
         self.heal_fx = -10.0            # when this player last healed (for the green glow)
@@ -384,6 +754,11 @@ class Player:
     @property
     def on_ground(self):
         return self.jump_offset <= 0.0 and self.jump_vy == 0.0
+
+    @property
+    def body_h(self):
+        """How tall the body is now: ducking (or squeezed under something low) = CROUCH_H, else PLAYER_H."""
+        return CROUCH_H if (self.crouching or self.low_ceiling) else PLAYER_H
 
 
 _last_pick = {}     # pid -> (x, y, time) of the hand used last time
@@ -662,7 +1037,7 @@ def _swap_role(role):
 
 
 class Game:
-    def __init__(self, width, height):
+    def __init__(self, width, height, map_id=0):
         self.w, self.h = width, height
         self.scale = height / 480                           # size of text and the HUD
         self.ground_y = int(height * .82)                   # the floor (pixels)
@@ -676,6 +1051,59 @@ class Game:
         self.floaters = []
         self.waves = []                 # sword waves flying across the screen
         self.winner = None
+        self.set_map(map_id)
+
+    def set_map(self, map_id):
+        """Use map 0..3 (MAPS) and start a new fight on it."""
+        self.map_id = map_id % len(MAPS)
+        m = MAPS[self.map_id]
+        self.terrain = [{"kind": k, "x0": x0, "x1": x1, "top": top,
+                         "bottom": top - PLATFORM_T if k == "platform" else 0.0}      # (solid from bottom to top)
+                        for k, x0, x1, top in m["terrain"]]
+        self.p1.start_x, self.p2.start_x = m["start"]
+        self.reset()
+
+    def support(self, x, y, step=0.0):
+        """Height of the highest surface under a player at x (1 unit wide) whose feet are at height y.
+        Surfaces up to `step` above the feet count too (walking up a small step)."""
+        best = 0.0
+        half = PLAYER_W / 2
+        for t in self.terrain:
+            if t["kind"] == "lava" or not (t["x0"] < x + half - 1e-6 and t["x1"] > x - half + 1e-6):
+                continue
+            if t["top"] <= y + step + 1e-6 and t["top"] > best:
+                best = t["top"]
+        return best
+
+    def ceiling(self, x, y, h):
+        """Where a head stops: the lowest solid bottom above a body at x whose feet are at y and is h tall
+        (the top of the map, MAP_H, if nothing is there)."""
+        best = MAP_H
+        half = PLAYER_W / 2
+        for t in self.terrain:
+            if t["kind"] == "lava" or not (t["x0"] < x + half - 1e-6 and t["x1"] > x - half + 1e-6):
+                continue
+            if t["bottom"] >= y + h - 1e-6 and t["bottom"] < best:
+                best = t["bottom"]
+        return best
+
+    def wall_stop(self, p, old_x):
+        """Solid things stop you from the side (unless you are above or below them, or it's a small step)."""
+        y = p.ground + p.jump_offset
+        lim = STEP_UP if p.on_ground else 0.0
+        half = PLAYER_W / 2
+        h = p.body_h
+        for t in self.terrain:
+            if t["kind"] == "lava" or t["top"] <= y + lim + 1e-6 or t["bottom"] >= y + h - 1e-6:
+                continue                                                # under the feet / a small step / over the head
+            if old_x + half <= t["x0"] + 1e-6 and p.x + half > t["x0"]:       # walked right into its left side
+                p.x = t["x0"] - half
+            elif old_x - half >= t["x1"] - 1e-6 and p.x - half < t["x1"]:     # walked left into its right side
+                p.x = t["x1"] + half
+
+    def in_lava(self, p):
+        return p.on_ground and p.ground == 0.0 and any(
+            t["kind"] == "lava" and t["x0"] < p.x < t["x1"] for t in self.terrain)
 
     def opponent(self, p):
         return self.p2 if p is self.p1 else self.p1
@@ -685,6 +1113,8 @@ class Game:
             p.reset()
         self.floaters.clear()
         self.waves.clear()
+        for p in self.players.values():                                  # stand on the ground of this map
+            p.ground = self.support(p.x, 0.0, step=1.0)
         self.winner = None
 
     def sx(self, x):
@@ -697,7 +1127,8 @@ class Game:
 
     def float_text(self, p, text, color, now):
         """A word floating up above a player (stored in units, drawn in pixels)."""
-        self.floaters.append({"text": text, "x": p.x, "y": p.jump_offset + PLAYER_H + 0.35, "t": now, "color": color})
+        self.floaters.append({"text": text, "x": p.x, "y": p.ground + p.jump_offset + PLAYER_H + 0.35, "t": now,
+                              "color": color})
 
     # ---------- input ----------
     def handle_player(self, p, hands, now, sens=1.0):
@@ -716,14 +1147,27 @@ class Game:
             if now - hs.last_time > HAND_LOST_WAIT:         # hand gone for a while: forget it and stand up
                 hs.reset_tracking()
                 p.crouching = False
+                p.walk_left = 0.0
             return
         hs.seen_pos = pos
         hs.seen_time = now
         w = hs.wrist if hs.wrist is not None else pos       # walking / jumping / ducking follow the WRIST
 
         if hs.prev_wrist is not None and now - hs.last_time <= SWIPE_MAX_SECONDS:
-            dx = (w[0] - hs.prev_wrist[0]) * sens
-            p.x += dx * MAP_W * MOVE_GAIN                   # left / right = walk (units)
+            if hs.walk_anchor is None or abs(w[0] - hs.prev_wrist[0]) > WALK_GLITCH:
+                hs.walk_anchor = w[0]                       # (a bigger jump = the camera lost track: start again here)
+            # anti-shake: the anchor follows the hand only once it is more than WALK_DEADZONE away from it
+            anchor = min(max(hs.walk_anchor, w[0] - WALK_DEADZONE), w[0] + WALK_DEADZONE)
+            dx = (anchor - hs.walk_anchor) * sens
+            hs.walk_anchor = anchor
+            if dx:
+                p.walk_left += dx * MAP_W * MOVE_GAIN       # left / right = walk (units); update() walks it smoothly,
+                p.walk_left = max(-WALK_BACKLOG, min(WALK_BACKLOG, p.walk_left))
+                gap = min(max(now - hs.last_time, 1.0 / 60), 0.15)
+                p.walk_spread = 0.3 * p.walk_spread + 0.7 * gap
+                p.walk_rate = abs(p.walk_left) / (1.25 * p.walk_spread)   # spread out until (just after) the next look
+        else:
+            hs.walk_anchor = w[0]                           # (hand just came back: walking starts from here)
 
         # what the hand did during the last moment (starts fresh after the hand was lost)
         hist, ahist = hs.pos_hist, hs.ang_hist
@@ -739,6 +1183,17 @@ class Game:
             ahist.popleft()
 
         settled = now - hs.track_start >= HAND_SETTLE       # just raised into view: no moves yet
+        if hs.side:                                         # right hand flipped over (back to the camera) = TURN AROUND
+            flipped = hs.side != NORMAL_SIDE
+            if flipped != p.turn_want:
+                p.turn_want, p.turn_since = flipped, now
+            elif flipped != p.turned and settled and now - p.turn_since >= TURN_HOLD:
+                p.turned = flipped
+                p.action = ("TURN", now)
+        if not p.on_ground:                                 # in the air: did the hand come down a bit? (double jump)
+            p.jump_hand_top = min(p.jump_hand_top, w[1])
+            if w[1] >= p.jump_hand_top + DOUBLE_JUMP_DIP:
+                p.jump_hand_dipped = True
         if not settled:                                     # ...and the raising itself doesn't count later
             while len(hist) > 1:
                 hist.popleft()
@@ -797,6 +1252,7 @@ class Game:
             was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes) or not REQUIRE_OPEN_PALM
             if rise >= JUMP_MIN_Y and rise > rise_side and not_fist and now - p.stood_at > NO_JUMP_AFTER_STAND:
                 p.jump_vy = JUMP_RISE_SPEED                 # hand (not a fist) UP = jump
+                p.jump_hand_top, p.jump_hand_dipped = w[1], False
                 hs.last_gesture = now
                 p.action = ("JUMP", now)
                 p.main_move_at, p.main_move_dir = now, -1
@@ -815,6 +1271,21 @@ class Game:
             else:
                 starting = ((rise >= COMBO_START_MOVE and rise > rise_side and not_fist)
                             or (fall >= COMBO_START_MOVE and fall > fall_side and was_fist))
+        elif (settled and alive and not p.on_ground and p.air_jumps > 0 and not p.slam and p.jump_hand_dipped
+              and now - hs.last_gesture > GESTURE_COOLDOWN and len(hist) >= 2):
+            low_y = max(e[2] for e in hist)                 # in the air: open hand down a bit, then UP again
+            low = [e for e in hist if e[2] >= low_y - 0.015][-1]
+            rise, rise_side = (low[2] - w[1]) * sens, abs(w[0] - low[1]) * sens
+            if rise >= JUMP_MIN_Y and rise > rise_side and (low[3] != "fist" or not REQUIRE_OPEN_PALM):
+                p.jump_vy = JUMP_RISE_SPEED                 # DOUBLE JUMP: another 1.2 up from here
+                p.air_jumps -= 1
+                p.jump_hand_top, p.jump_hand_dipped = w[1], False
+                hs.last_gesture = now
+                p.action = ("DOUBLE JUMP", now)
+                p.main_move_at, p.main_move_dir = now, -1
+                combo_or_wait("jump")                       # + flick = JUMP SLASH
+                hist.clear()
+                fired = True
 
         # flick the wrist = sword slash
         if not fired and settled and hs.angle is not None and len(ahist) >= 2 and ready:
@@ -923,9 +1394,10 @@ class Game:
         p.skill_ready[skill] = now + SKILL_COOLDOWN[skill]
         p.skill_action = (skill.upper() + "!", now)
         if skill == "wave":                                 # flies at your height (in the air: duck to dodge it)
-            air = p.jump_offset > WAVE_DODGE_HEIGHT
-            self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "dir": p.facing,
-                               "born": now, "passed": False, "h": round(p.jump_offset, 4), "air": air})
+            air = p.jump_offset >= WAVE_DODGE_HEIGHT
+            self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "x0": p.x + p.facing * 0.6, "dir": p.facing,
+                               "born": now, "passed": False, "h": round(p.jump_offset, 4), "air": air,
+                               "level": round(p.ground, 4)})
             self.float_text(p, "AIR WAVE!" if air else "WAVE!", p.accent, now)
         elif skill == "shield":
             p.shield_until = now + SHIELD_TIME
@@ -933,6 +1405,7 @@ class Game:
         elif skill == "dash":
             p.dash_until = now + DASH_TIME
             p.dash_dir = direction
+            p.dash_left = DASH_DIST
             self.float_text(p, "DASH!", p.accent, now)
         elif skill == "heal":
             p.hp = min(MAX_HP, p.hp + HEAL_HP)
@@ -942,6 +1415,7 @@ class Game:
             p.slam = True
             p.jump_vy = -SLAM_SPEED
             p.dash_until = min(p.dash_until, now)
+            p.dash_left = 0.0
             p.quake_dmg = AIR_QUAKE_DMG
             self.float_text(p, "SLAM!", p.accent, now)
         else:
@@ -965,7 +1439,8 @@ class Game:
             self.float_text(p, "JUMP SLASH!" if kind == "jump" else "LOW SLASH!", p.accent, now)
         opp = self.opponent(p)
         gap = (opp.x - p.x) * p.facing
-        if 0 < gap <= PLAYER_W + SLASH_REACH and self.winner is None:   # the sword reaches the other body
+        dy = abs((opp.ground + opp.jump_offset) - (p.ground + p.jump_offset))
+        if 0 < gap <= PLAYER_W + SLASH_REACH and dy <= SLASH_REACH_UP and self.winner is None:   # within reach
             why = self.defends(opp, kind, now)
             if why:
                 self.float_text(opp, why, (230, 230, 230), now)         # ducked / jumped / blocked / dashed away
@@ -978,22 +1453,18 @@ class Game:
 
     def defends(self, opp, kind, now):
         """Why opp is NOT hit by this attack (the text to show), or None if it hits.
-        kind: "normal" / "jump" / "low" slash, "wave", "airwave" or "quake"."""
+        kind: "normal" / "jump" / "low" slash, "wave" or "quake"."""
         if now < opp.dash_until:
             return "DODGE!"                                 # dashing: nothing hits
         if now < opp.shield_until:
             return "BLOCK!"                                 # shield: blocks everything
-        if kind == "normal" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # ducking dodges a normal slash
-        if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT:
-            return "JUMP!"                                  # only jumping dodges a low slash
-        if kind == "wave" and opp.jump_offset > WAVE_DODGE_HEIGHT:
-            return "JUMP!"                                  # the wave flies under you
-        if kind == "airwave" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # a wave from the air flies over you
-        if kind == "quake" and opp.jump_offset > QUAKE_DODGE_HEIGHT:
-            return "JUMP!"                                  # in the air when the floor shakes
-        return None
+        if kind == "normal" and opp.body_h <= CROUCH_H:
+            return "DUCK!"                                  # ducking (0.5 tall) dodges a normal slash
+        if kind == "low" and opp.jump_offset >= LOW_DODGE_HEIGHT:
+            return "JUMP!"                                  # only jumping 0.5 high dodges a low slash
+        if kind == "quake" and opp.jump_offset >= QUAKE_DODGE_HEIGHT:
+            return "JUMP!"                                  # 0.5 in the air when the floor shakes
+        return None                                         # (sword waves: update_waves checks the 0.5-tall wave vs the body)
 
     def hit(self, p, opp, dmg, now, push=True):
         opp.hp = max(0, opp.hp - dmg)
@@ -1018,74 +1489,148 @@ class Game:
                 p.slash_result = "hit"
 
     def resolve_positions(self):
-        """Stay on the map, and two players (each PLAYER_W wide) can't overlap."""
+        """Stay on the map; two players at the same height (each PLAYER_W wide) can't overlap,
+        but one can pass over / under the other. They always face each other."""
         lo, hi = PLAYER_W / 2, MAP_W - PLAYER_W / 2
-        gap = PLAYER_W
-        a, b = self.p1, self.p2
-        a.x = max(lo, min(hi - gap, a.x))
-        b.x = max(lo + gap, min(hi, b.x))
-        if b.x - a.x < gap:
+        for p in (self.p1, self.p2):
+            p.x = max(lo, min(hi, p.x))
+        a, b = sorted((self.p1, self.p2), key=lambda q: q.x)
+        fa, fb = a.ground + a.jump_offset, b.ground + b.jump_offset
+        same_height = fa < fb + b.body_h - 1e-6 and fb < fa + a.body_h - 1e-6   # the two bodies overlap up / down
+        if same_height and b.x - a.x < PLAYER_W:
             mid = (a.x + b.x) / 2
-            a.x = max(lo, mid - gap / 2)
-            b.x = a.x + gap
+            a.x, b.x = mid - PLAYER_W / 2, mid + PLAYER_W / 2
+            if a.x < lo:
+                a.x, b.x = lo, lo + PLAYER_W
             if b.x > hi:
-                b.x = hi
-                a.x = hi - gap
+                b.x, a.x = hi, hi - PLAYER_W
+        if abs(self.p2.x - self.p1.x) > FACE_DEADZONE:                   # face each other (only when clearly on
+            self.p1.toward = 1 if self.p2.x > self.p1.x else -1          #  one side: no flickering when close)
+            self.p2.toward = -self.p1.toward
+        for p in (self.p1, self.p2):
+            p.facing = -p.toward if p.turned else p.toward               # (turned around with the right hand)
 
     def update(self, now, dt):
         for p in (self.p1, self.p2):
+            if p.walk_left:                                              # walking: a bit every frame, at most WALK_MAX_SPEED
+                most = min(WALK_MAX_SPEED, max(p.walk_rate, 0.5)) * dt
+                step = max(-most, min(most, p.walk_left))
+                p.x += step
+                p.walk_left -= step
+            if p.dash_left > 0.0:                                        # dashing: DASH_DIST units in all
+                step = min(DASH_SPEED * dt, p.dash_left)
+                p.x += p.dash_dir * step
+                p.dash_left -= step
+                if p.dash_left <= 1e-6:
+                    p.dash_left = 0.0
+                    p.dash_until = now                                   # dash done
+                else:
+                    p.dash_until = max(p.dash_until, now + p.dash_left / DASH_SPEED)
+            x_free = p.x
+            self.wall_stop(p, p.prev_x)                                  # stone stops walking / dashing / knockback
+            if p.x != x_free:
+                p.walk_left = 0.0                                        # walked into a wall: stop trying
+            y = p.ground + p.jump_offset                                 # feet height (units)
             if now < p.dash_until and p.jump_offset > 0.0:               # air dash: hang in the air
                 p.jump_vy = 0.0
-            elif p.jump_offset > 0.0 or p.jump_vy != 0.0:                # jump physics
-                p.jump_offset += p.jump_vy * dt
-                if not p.slam:
-                    p.jump_vy -= JUMP_GRAVITY * dt
-                if p.jump_offset <= 0.0:
-                    p.jump_offset = 0.0
+            elif p.jump_offset > 0.0 or p.jump_vy != 0.0:                # in the air
+                below = self.support(p.x, y)                             # what we would land on
+                fall = 0.0 if p.slam else JUMP_GRAVITY
+                y_new = y + p.jump_vy * dt - 0.5 * fall * dt * dt         # (exact: the same height at any frame rate)
+                p.jump_vy -= fall * dt
+                if y_new > y:                                            # going up: the head bumps into solid things
+                    roof = self.ceiling(p.x, y, p.body_h)
+                    if y_new + p.body_h > roof:
+                        y_new = max(y, roof - p.body_h)
+                        p.jump_vy = 0.0
+                if y_new <= below and y_new <= y:                        # landed
+                    y = below
                     p.jump_vy = 0.0
                     if p.slam:                                           # slammed down: the floor shakes now
                         p.slam = False
                         p.quake_at = now
-            target = 1.0 if p.crouching else 0.0                         # smooth duck animation
+                else:
+                    y = y_new
+            else:                                                        # on the ground: walk up small steps
+                y = max(y, self.support(p.x, y, STEP_UP))
+            p.ground = self.support(p.x, y)                              # (walked off an edge: falls next frame)
+            p.jump_offset = max(0.0, y - p.ground)
+            p.low_ceiling = self.ceiling(p.x, y, CROUCH_H) - y < PLAYER_H - 1e-6   # no room to stand up here
+            if p.on_ground:
+                p.air_jumps = AIR_JUMPS                                  # landed: the double jump is back
+            target = 1.0 if (p.crouching or p.low_ceiling) else 0.0      # smooth duck animation
             p.crouch_amt += (target - p.crouch_amt) * min(1.0, dt * 14)
-            if now < p.dash_until:                                       # dashing
-                p.x += p.dash_dir * DASH_SPEED * dt
+            if self.in_lava(p) and self.winner is None:                  # lava burns
+                if now >= p.lava_next:
+                    p.lava_next = now + LAVA_TICK
+                    p.hp = max(0, p.hp - LAVA_DMG)
+                    p.flash_until = now + 0.2
+                    self.float_text(p, f"-{LAVA_DMG}", (40, 140, 255), now)
+                    if p.hp <= 0:
+                        self.winner = self.opponent(p)
+            else:
+                p.lava_next = now + 0.15
         self.update_waves(now, dt)
         for p in (self.p1, self.p2):                                     # a ground quake lands
             if p.quake_at > 0 and now >= p.quake_at:
                 p.quake_at = -10.0
                 p.quake_fx = now
                 opp = self.opponent(p)
-                if self.winner is None:
+                if self.winner is None and abs(opp.x - p.x) - PLAYER_W / 2 <= QUAKE_RANGE:   # the shock reaches them
                     why = self.defends(opp, "quake", now)
                     if why is None:
                         self.hit(p, opp, p.quake_dmg, now, push=False)
                     else:
                         self.float_text(opp, why, (230, 230, 230), now)
         self.resolve_positions()
+        for p in (self.p1, self.p2):
+            p.prev_x = p.x
         self.floaters = [f for f in self.floaters if now - f["t"] < 0.9]
 
     def update_waves(self, now, dt):
         alive = []
         for wv in self.waves:
+            x_old = wv["x"]
             wv["x"] += wv["dir"] * WAVE_SPEED * dt
+            end = wv.setdefault("x0", x_old) + wv["dir"] * WAVE_RANGE
+            if (wv["x"] - end) * wv["dir"] >= 0:                         # flew WAVE_RANGE units: last frame
+                wv["x"] = end
+                wv["done"] = True
+            level = wv.get("level", 0.0)
+            w_lo = level + wv.get("h", 0.0)                              # the wave: from w_lo up to w_hi (0.5 tall)
+            w_hi = w_lo + WAVE_H
+            if any(t["kind"] != "lava" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > w_lo + 1e-6
+                   and t["bottom"] < w_hi - 1e-6 for t in self.terrain):
+                continue                                                 # hit stone / a platform: gone
             owner, target = self.players[wv["owner"]], self.players[3 - wv["owner"]]
-            if not wv["passed"] and (wv["x"] - target.x) * wv["dir"] >= -PLAYER_W / 2:   # reached the target's body
-                why = self.defends(target, "airwave" if wv.get("air") else "wave", now) if self.winner is None else "-"
+            lo, hi = min(x_old, wv["x"]), max(x_old, wv["x"])
+            if not wv["passed"] and lo <= target.x + PLAYER_W / 2 and hi >= target.x - PLAYER_W / 2:   # reached the body
+                feet = target.ground + target.jump_offset
+                if self.winner is not None:
+                    why = "-"
+                elif feet < w_hi - 1e-6 and feet + target.body_h > w_lo + 1e-6:   # the wave touches the body
+                    why = self.defends(target, "wave", now)                     # (shield / dash still save you)
+                elif target.jump_offset > 0.0 and feet >= w_hi - 1e-6:
+                    why = "JUMP!"                                        # jumped over it (0.5 high is enough)
+                elif target.body_h <= CROUCH_H and feet + PLAYER_H > w_lo + 1e-6:
+                    why = "DUCK!"                                        # ducked under it
+                else:
+                    why = "-"                                            # on another level: it flies past
                 if why is None:
                     self.hit(owner, target, WAVE_DMG, now)
                     continue                                             # the wave is used up
                 if why != "-":
                     self.float_text(target, why, (230, 230, 230), now)
                 wv["passed"] = True                                      # it flies on past
-            if -1.0 < wv["x"] < MAP_W + 1.0 and now - wv["born"] < 4.0:
+            if -1.0 < wv["x"] < MAP_W + 1.0 and now - wv["born"] < 4.0 and not wv.get("done"):
                 alive.append(wv)
         for a in alive:                                                  # two waves meeting cancel each other
             for b in alive:
                 if a["owner"] == 1 and b["owner"] == 2 and not a.get("gone") and not b.get("gone") \
-                        and a["x"] >= b["x"] - 0.15:
+                        and abs(a.get("level", 0.0) + a.get("h", 0.0) - b.get("level", 0.0) - b.get("h", 0.0)) < WAVE_H \
+                        and (a["x"] - b["x"]) * a["dir"] >= -0.15:
                     a["gone"] = b["gone"] = True
-                    self.floaters.append({"text": "CLASH!", "x": (a["x"] + b["x"]) / 2, "y": 1.3, "t": now,
+                    self.floaters.append({"text": "CLASH!", "x": (a["x"] + b["x"]) / 2, "y": a.get("level", 0.0) + 1.3, "t": now,
                                           "color": (255, 255, 255)})
         self.waves = [wv for wv in alive if not wv.get("gone")]
 
@@ -1099,25 +1644,27 @@ class Game:
         if self.map_left > 2:                                            # map narrower than the screen: mark its ends
             for x in (self.sx(0), self.sx(MAP_W)):
                 cv2.line(frame, (x, g), (x, self.sy(MAP_H)), (90, 75, 120), max(1, int(2 * s)))
+        draw_terrain(frame, self.terrain, self.sx, self.sy, U, now)       # stone, platforms, lava
         for p in (self.p1, self.p2):                                     # shadows
-            cv2.ellipse(frame, (self.sx(p.x), g + int(0.03 * U)), (int(0.38 * U), int(0.07 * U)), 0, 0, 360, (18, 18, 28), -1)
+            cv2.ellipse(frame, (self.sx(p.x), self.sy(p.ground) + int(0.03 * U)), (int(0.38 * U), int(0.07 * U)),
+                        0, 0, 360, (18, 18, 28), -1)
         for p in (self.p1, self.p2):                                     # ground quake: warning, then shock
-            X = self.sx(p.x)
+            X, gy = self.sx(p.x), self.sy(p.ground)
             if p.quake_at > now:
                 k = 1.0 - (p.quake_at - now) / QUAKE_DELAY
-                cv2.ellipse(frame, (X, g + int(0.03 * U)), (int((0.3 + 0.8 * k) * U), int((0.05 + 0.09 * k) * U)),
+                cv2.ellipse(frame, (X, gy + int(0.03 * U)), (int((0.3 + (QUAKE_RANGE - 0.3) * k) * U), int((0.05 + 0.09 * k) * U)),
                             0, 0, 360, p.accent, max(2, int(4 * fs)))
             age = now - p.quake_fx
             if 0 <= age < 0.45:
                 step = max(4, int(0.12 * U))
                 for d in (-1, 1):
-                    end = self.sx(MAP_W) if d > 0 else self.sx(0)
+                    end = self.sx(min(MAP_W, p.x + QUAKE_RANGE)) if d > 0 else self.sx(max(0.0, p.x - QUAKE_RANGE))
                     reach = int(abs(end - X) * min(1.0, age / 0.2))
-                    pts = [(X + d * i, g + int(((i // step) % 2) * 0.05 * U - 0.02 * U)) for i in range(0, reach, step)]
+                    pts = [(X + d * i, gy + int(((i // step) % 2) * 0.05 * U - 0.02 * U)) for i in range(0, reach, step)]
                     if len(pts) > 1:
                         cv2.polylines(frame, [np.array(pts, np.int32)], False, p.accent, max(2, int(4 * fs)))
         for p in (self.p1, self.p2):
-            X, feet = self.sx(p.x), self.sy(p.jump_offset)
+            X, feet = self.sx(p.x), self.sy(p.ground + p.jump_offset)
             attacking = 0 <= now - p.attack_started <= ATTACK_SECONDS
             if now < p.dash_until + 0.08:                               # dash streaks behind the fighter
                 for k, hy in enumerate((0.33, 0.54, 0.75)):
@@ -1141,9 +1688,9 @@ class Game:
                 cv2.circle(frame, (X, cy), int(0.51 * U), (255, 255, 255), max(1, int(1.5 * fs)))
         for wv in self.waves:                                            # sword waves (at the height they were fired)
             col = self.players[wv["owner"]].accent
-            cx, cy = self.sx(wv["x"]), self.sy(wv.get("h", 0.0) + 0.52)
+            cx, cy = self.sx(wv["x"]), self.sy(wv.get("level", 0.0) + wv.get("h", 0.0) + WAVE_H / 2)   # as tall as it hits
             a0, a1 = (-70, 70) if wv["dir"] > 0 else (110, 250)
-            ax, ay = int(0.13 * U), int(0.35 * U)
+            ax, ay = int(0.13 * U), int(WAVE_H / 2 * U)
             for k in range(3, 0, -1):                                    # fading trail
                 tx = cx - wv["dir"] * int(k * 0.1 * U)
                 cv2.ellipse(frame, (tx, cy), (ax, ay), 0, a0, a1,
@@ -1222,8 +1769,11 @@ class Game:
                                 (30, 25, 40) if wait == 0 else (230, 230, 240), max(1, int(s)))
         (tw, _), _ = cv2.getTextSize("VS", font, .9 * s, max(2, int(2 * s)))
         cv2.putText(frame, "VS", (w // 2 - tw // 2, top + bar_h), font, .9 * s, (230, 220, 245), max(2, int(2 * s)))
+        mname = f"MAP {self.map_id + 1}: {MAPS[self.map_id]['en']}"
+        (tw, _), _ = cv2.getTextSize(mname, font, .4 * s, max(1, int(s)))
+        cv2.putText(frame, mname, (w // 2 - tw // 2, top + bar_h + int(20 * s)), font, .4 * s, (190, 180, 215), max(1, int(s)))
         hints = [
-            "RIGHT hand: move L/R = walk  |  palm UP = jump  |  FIST DOWN = duck  |  flick WRIST = slash (ducking dodges)",
+            "RIGHT hand: L/R = walk  |  flip over = turn  |  palm UP = jump (again in air = double)  |  FIST DOWN = duck  |  flick = slash",
             "JUMP + flick = JUMP SLASH (ducking can't dodge)   |   DUCK + flick = LOW SLASH (only jumping dodges)",
             "LEFT hand:  open PUSH = WAVE  |  FIST UP = SHIELD  |  FIST SWIPE = DASH  |  open UP = HEAL  |  FIST DOWN = QUAKE",
         ]
@@ -1248,6 +1798,8 @@ class Game:
 # =============================== networking ===============================
 PORT = 50555                # change on both computers if this port is taken
 SEND_RATE = 30              # game updates per second, 1P -> 2P
+NET_SMOOTH = 20.0           # 2P's screen glides toward each update this fast (per second) instead of jumping
+NET_SNAP = 2.5              # ... but a bigger jump than this (units: restart, new map) is shown at once
 
 
 def say(zh, en):
@@ -1465,6 +2017,7 @@ def track_local_hands(result, me, now, width, height):
             slot.fist_seen = now
         slot.wrist = (1.0 - lm[0].x, lm[0].y)
         slot.angle = hand_angle(lm)
+        slot.side = hand_side(lm)
         slot.seen_pos = (x, y)
         slot.seen_time = now
         hands[role] = (x, y)
@@ -1480,6 +2033,7 @@ def make_input(me, hands, shapes, now, sens):
         is_open, is_fist = shapes.get("main", (False, False))
         msg["main"] = {"x": round(hands["main"][0], 4), "y": round(hands["main"][1], 4),
                        "wx": round(hs.wrist[0], 4), "wy": round(hs.wrist[1], 4), "ang": round(hs.angle, 2),
+                       "side": hs.side,
                        "open": is_open, "fist": is_fist, "age": round(min(now - hs.track_start, 99.0), 3)}
     ss = me.hands["skill"]
     if "skill" in hands and ss.wrist is not None:            # the left hand (skills)
@@ -1498,6 +2052,7 @@ def apply_remote_input(game, p, msg, t):
     if m:
         hs.wrist = (m["wx"], m["wy"])
         hs.angle = m["ang"]
+        hs.side = m.get("side", 0)
         if m.get("open"):
             hs.open_seen = t
         elif m.get("fist"):
@@ -1524,6 +2079,7 @@ def game_state(game, now):
     for p in (game.p1, game.p2):
         players.append({
             "x": round(p.x, 4), "hp": p.hp, "jo": round(p.jump_offset, 4), "air": not p.on_ground,
+            "gr": round(p.ground, 4), "f": p.facing,
             "ca": round(p.crouch_amt, 3), "cr": p.crouching, "ak": p.attack_kind,
             "aa": round(min(now - p.attack_started, 99.0), 3), "fl": round(max(0.0, p.flash_until - now), 3),
             "act": p.action[0], "acta": round(min(now - p.action[1], 99.0), 3),
@@ -1532,19 +2088,36 @@ def game_state(game, now):
             "sh": round(max(0.0, p.shield_until - now), 3), "da": round(max(0.0, p.dash_until - now), 3),
             "dd": p.dash_dir, "qa": round(max(0.0, p.quake_at - now), 3) if p.quake_at > 0 else 0.0,
             "qf": round(min(now - p.quake_fx, 99.0), 3), "hf": round(min(now - p.heal_fx, 99.0), 3)})
-    return {"state": players, "win": game.winner.pid if game.winner is not None else 0,
+    return {"state": players, "win": game.winner.pid if game.winner is not None else 0, "map": game.map_id,
             "wv": [{"x": round(wv["x"], 4), "d": wv["dir"], "o": wv["owner"], "h": wv.get("h", 0.0),
-                    "air": wv.get("air", False)} for wv in game.waves],
+                    "air": wv.get("air", False), "lv": wv.get("level", 0.0)} for wv in game.waves],
             "fx": [{"s": f["text"], "x": round(f["x"], 4), "y": round(f["y"], 4),
                     "a": round(now - f["t"], 3), "c": list(f["color"])} for f in game.floaters]}
 
 
+def smooth_players(game, dt):
+    """2P's computer: glide the fighters toward where 1P's computer has them. 1P sends 30 updates a second and
+    the network delivers them unevenly; gliding draws smooth movement between them."""
+    k = min(1.0, dt * NET_SMOOTH)
+    for p in (game.p1, game.p2):
+        p.x += (p.net_x - p.x) * k
+        p.shown_feet += (p.net_feet - p.shown_feet) * k
+        p.jump_offset = max(0.0, p.shown_feet - p.ground)
+
+
 def apply_state(game, st, now):
     """2P's computer: show the game exactly as 1P's computer has it."""
+    if st.get("map", 0) != game.map_id:                         # 1P picked another map
+        game.set_map(st.get("map", 0))
     for p, d in zip((game.p1, game.p2), st["state"]):
-        p.x = d["x"]                                    # (units: the same on every screen size)
+        feet = d.get("gr", 0.0) + d["jo"]               # (units: the same on every screen size)
+        if abs(d["x"] - p.net_x) > NET_SNAP or abs(feet - p.net_feet) > NET_SNAP:
+            p.x, p.shown_feet = d["x"], feet            # restart / new map: there at once
+        p.net_x, p.net_feet = d["x"], feet              # where 1P's computer has them; smooth_players() glides there
         p.hp = d["hp"]
-        p.jump_offset = d["jo"]
+        p.ground = d.get("gr", 0.0)
+        p.jump_offset = max(0.0, p.shown_feet - p.ground)
+        p.facing = d.get("f", p.facing)
         p.jump_vy = 1.0 if d["air"] else 0.0          # (only used to know "in the air" when drawing)
         p.crouch_amt = d["ca"]
         p.crouching = d["cr"]
@@ -1563,7 +2136,8 @@ def apply_state(game, st, now):
         p.dash_dir = d.get("dd", 1)
     game.winner = game.players.get(st["win"])
     game.waves = [{"x": wv["x"], "dir": wv["d"], "owner": wv["o"], "born": now, "passed": True,
-                   "h": wv.get("h", 0.0), "air": wv.get("air", False)} for wv in st.get("wv", [])]
+                   "h": wv.get("h", 0.0), "air": wv.get("air", False), "level": wv.get("lv", 0.0)}
+                  for wv in st.get("wv", [])]
     game.floaters = [{"text": f["s"], "x": f["x"], "y": f["y"],
                       "t": now - f["a"], "color": tuple(f["c"])} for f in st["fx"]]
 
@@ -1592,22 +2166,22 @@ def _help_texts(pid, zh):
             who = "1P = 站左邊的人（黃色）      2P = 站右邊的人（藍色）"
             fwd = "1P 手往右 = 前進；2P 手往左 = 前進（往對手的方向就是前進）"
         return {
-            "title": "怎麼玩", "keys": "ESC 關閉說明      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
+            "title": "怎麼玩", "keys": "ESC 關閉說明      M 換地圖      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
             "cards": [
-                ("前進 / 後退", "walk", "右手左右移動就會走路。" + fwd),
-                ("跳", "jump", "張開手掌（不是握拳）往上揮。"),
-                ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。可以閃過普通揮劍。"),
+                ("前進 / 後退 / 轉身", "walk", "右手左右移動就會走路。" + fwd + "。右手翻過來（手背朝鏡頭）= 轉身，翻回來 = 轉回來"),
+                ("跳 / 連跳", "jump", "張開手往上揮，跳 1 格。空中手稍微放下再往上揮＝連跳。石頭、平台是實心的，從下面跳不過去。"),
+                ("蹲下閃避", "duck", "握拳往下壓，身體變 0.5 格高，閃過普通揮劍、空中劍氣，也能鑽到低的平台下。手抬回來就站起來。"),
                 ("揮劍", "slash", "手腕在原地快速轉一下。傷害 8。"),
                 ("跳劈", "jumpslash", "跳的同時甩手腕，或在空中甩。蹲下閃不掉！傷害 12。"),
                 ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著甩。只有跳起來閃得掉。傷害 8。"),
                 ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
-                ("左手：劍氣", "wave", "左手張開往對手推，傷害 10。地上放的跳起來閃，空中放的蹲下閃。冷卻 3.5 秒。"),
+                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，高 0.5 格，傷害 10。地上放的跳 0.5 格閃，空中放的蹲下閃。冷卻 3.5 秒。"),
                 ("左手：護盾", "shield", "左手握拳往上舉。1.5 秒內擋下所有攻擊。冷卻 6 秒。"),
-                ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
+                ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝 5 格，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
                 ("左手：治療", "heal", "左手張開往上舉。回復 15 HP。冷卻 12 秒。"),
-                ("左手：震地", "quake", "左手握拳往下砸，0.35 秒後震地，傷害 8，跳起來閃。空中砸會直接摔下去震地，傷害 10。冷卻 8 秒。"),
+                ("左手：震地", "quake", "左手握拳往下砸，0.35 秒後左右 3 格震地，傷害 8，跳起來閃。空中砸會直接摔下去震地，傷害 10。冷卻 8 秒。"),
             ],
-            "rules": "蹲下閃普通揮劍、空中劍氣 · 跳起來閃蹲劈、地面劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
+            "rules": "蹲下（0.5 格）閃普通揮劍、空中劍氣 · 跳過 0.5 格閃蹲劈、地面劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
             "tips": "五個技能在空中也能放 · 站近一點讓手大一點 · 手掌朝鏡頭 · 光線打在正面",
         }
     if pid == 1:
@@ -1617,22 +2191,22 @@ def _help_texts(pid, zh):
     else:
         who, fwd = "1P = person on the left (yellow)    2P = person on the right (blue)", "Toward the enemy = forward."
     return {
-        "title": "HOW TO PLAY", "keys": "ESC close    R restart    S tracking settings    Q quit", "who": who,
+        "title": "HOW TO PLAY", "keys": "ESC close    M change map    R restart    S tracking settings    Q quit", "who": who,
         "cards": [
-            ("FORWARD / BACK", "walk", "Move the right hand left / right to walk. " + fwd),
-            ("JUMP", "jump", "Open hand (not a fist), move it UP."),
-            ("DUCK", "duck", "Fist, push it DOWN. Hand back up = stand. Ducking dodges a normal slash."),
+            ("WALK / TURN", "walk", "Move the right hand left / right to walk. " + fwd + ". Flip the right hand over = turn around."),
+            ("JUMP / DOUBLE", "jump", "Open hand UP: jump 1 unit. In the air: hand down a bit, then UP again = double jump. Stone and platforms are solid."),
+            ("DUCK", "duck", "Fist, push it DOWN: the body is 0.5 tall. Dodges a normal slash and air waves, fits under low things."),
             ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
             ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
             ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
             ("RESET HAND", "reset", "Open hand moving down / fist moving up do nothing: move your hand back."),
-            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
+            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 0.5 tall, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
             ("LEFT: SHIELD", "shield", "Left FIST raised UP. Blocks every attack for 1.5 s. 6 s cooldown."),
-            ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
+            ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash 5 units that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
             ("LEFT: HEAL", "heal", "Open left hand raised UP. Get 15 HP back. 12 s cooldown."),
-            ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN: the floor shakes 0.35 s later, 8 damage unless they jump. In the air: slam down, 10. 8 s cooldown."),
+            ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN: 0.35 s later the floor shakes 3 units around you, 8 damage unless they jump. In the air: slam down, 10. 8 s cooldown."),
         ],
-        "rules": "Duck: slash, air wave  ·  Jump: low slash, ground wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
+        "rules": "Duck (0.5): slash, air wave  ·  Jump 0.5: low slash, ground wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
         "tips": "All five skills work in the air too.  Tips: stand close, palm toward the camera, light on your face",
     }
 
@@ -1823,7 +2397,7 @@ def draw_help(frame, pid):
     if pic is None:                                   # no Pillow: a short English list instead
         frame[:] = (frame * 0.15).astype(frame.dtype)
         lines = ["HOW TO PLAY  (ESC to close)", "Right hand: move left/right = walk (toward the enemy = forward)",
-                 "Open hand UP = jump     Fist DOWN = duck     Flick the wrist = slash",
+                 "Open hand UP = jump (again in the air = double jump)     Fist DOWN = duck     Flick the wrist = slash",
                  "Jump + flick = JUMP SLASH (ducking can't dodge)   Duck + flick = LOW SLASH (only jumping dodges)",
                  "Open hand down / fist up = nothing (move your hand back)     Left hand: skills later"]
         s = frame.shape[0] / 720
@@ -1999,7 +2573,13 @@ def main() -> None:
         return
     mode, host_ip = choice
     hosting = mode == "host"
-    game = Game(width, height)
+    map_id = 0
+    if hosting:                                                     # 1P picks the map (2P gets it from 1P)
+        map_id = choose_map(background, 0)
+        if map_id is None:
+            cv2.destroyAllWindows()
+            return
+    game = Game(width, height, map_id)
     scale = game.scale
     me = game.p1 if hosting else game.p2
     frame = np.empty_like(background)
@@ -2124,16 +2704,13 @@ def main() -> None:
         cv2.putText(frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, size * scale, color, th)
 
     load_hand_label()
-    # DirectShow opens most webcams on Windows (the default sometimes fails and the game closes at once)
-    camera = cv2.VideoCapture(0, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(0)
-    if not camera.isOpened():
-        camera = cv2.VideoCapture(0)
-    camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_SIZE[0])
-    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_SIZE[1])
-    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    if not camera.isOpened():
+    reader = CameraReader(CAMERA_THREAD)                # opens the camera (in its own thread with CAMERA_THREAD)
+    if not reader.wait_open():
         link.close()
+        reader.stop()
         raise RuntimeError("Could not open the camera.")
+    last_frame_no = 0
+    screen_fps = 0.0
 
     ignored_hands = []
     result = None
@@ -2144,6 +2721,7 @@ def main() -> None:
     previous_time = time.monotonic()
     help_open = False
     opened_at = time.monotonic()
+    hidden_for = 0.0
     build_help(width, height, me.pid)                   # make the help screen now, so Esc opens it at once
 
     try:
@@ -2167,19 +2745,23 @@ def main() -> None:
             quit_game = False
             try:
                 while True:
-                    ok, camera_frame = camera.read()
+                    loop_start = time.monotonic()
+                    ok, camera_frame, frame_no = reader.latest()
                     if not ok:
-                        quit_game = True
-                        break
+                        raise RuntimeError("鏡頭 5 秒都沒有畫面：可能被其他程式用著（Zoom、Teams、相機 App、另一個開著的遊戲），關掉後再開一次。"
+                                           "(The camera gave no picture for 5 seconds - is another program using it?)")
                     now = time.monotonic()
+                    screen_fps = 0.95 * screen_fps + 0.05 / max(1e-3, now - previous_time)
                     dt = min(now - previous_time, 0.05)
                     previous_time = now
 
-                    small = cv2.resize(camera_frame, inference_size, interpolation=cv2.INTER_AREA)
-                    brightness = 0.9 * brightness + 0.1 * float(small.mean())
-                    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-                    landmarker.detect_async(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
-                                            time.monotonic_ns() // 1_000_000)
+                    if camera_frame is not None and frame_no != last_frame_no:   # a new camera picture: find the hands
+                        last_frame_no = frame_no
+                        small = cv2.resize(camera_frame, inference_size, interpolation=cv2.INTER_AREA)
+                        brightness = 0.9 * brightness + 0.1 * float(small.mean())
+                        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+                        landmarker.detect_async(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
+                                                time.monotonic_ns() // 1_000_000)
                     with result_lock:
                         got, got_time, count = latest["result"], latest["time"], latest["count"]
                     if now - got_time > 0.5:
@@ -2220,6 +2802,7 @@ def main() -> None:
                             if "state" in msg:
                                 apply_state(game, msg, now)
                                 last_state = now
+                        smooth_players(game, dt)                      # glide between 1P's updates
                         for slot in me.hands.values():                # forget hands the camera lost long ago
                             if slot.points is not None and now - slot.seen_time > HAND_LOST_WAIT + 0.2:
                                 slot.reset_tracking()
@@ -2228,7 +2811,7 @@ def main() -> None:
                     # ---- drawing ----
                     np.copyto(frame, background)
                     game.draw(frame, now)
-                    head = (game.sx(me.x), game.sy(me.jump_offset + PLAYER_H) - int(30 * scale))
+                    head = (game.sx(me.x), game.sy(me.ground + me.jump_offset + PLAYER_H) - int(30 * scale))
                     (tw, _), _ = cv2.getTextSize("YOU", cv2.FONT_HERSHEY_SIMPLEX, .6 * scale, max(1, int(2 * scale)))
                     cv2.putText(frame, "YOU", (head[0] - tw // 2, max(int(130 * scale), head[1])),
                                 cv2.FONT_HERSHEY_SIMPLEX, .6 * scale, me.accent, max(1, int(2 * scale)))
@@ -2237,7 +2820,9 @@ def main() -> None:
                             (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, .5 * scale, 1)
                             cv2.putText(frame, text, (int(ix * width) - tw // 2, int(iy * height)),
                                         cv2.FONT_HERSHEY_SIMPLEX, .5 * scale, (140, 140, 140), max(1, int(scale)))
-                    if brightness < TOO_DARK:
+                    if camera_frame is None:
+                        put("STARTING THE CAMERA...", int(height * 0.30), (90, 210, 250), .8, center=True)
+                    elif brightness < TOO_DARK:
                         put(f"TOO DARK ({int(brightness)}) - the camera can't see hands well: turn on a light, face the light",
                             int(height * 0.30), (80, 80, 255), .6, center=True)
 
@@ -2265,23 +2850,31 @@ def main() -> None:
                             hud_y - int(24 * scale), (90, 210, 250))
                     seen = len(result.hand_landmarks) if result is not None else 0
                     ok_hand = me.hands["main"].points is not None
-                    put(f"RIGHT HAND {'OK' if ok_hand else '--'}    camera sees {seen} hand{'s' if seen != 1 else ''}, {tracker_fps:.0f} fps",
+                    put(f"RIGHT HAND {'OK' if ok_hand else '--'}   sees {seen} hand{'s' if seen != 1 else ''}   "
+                        f"fps: hands {tracker_fps:.0f}  camera {reader.fps:.0f}  screen {screen_fps:.0f}",
                         hud_y, (125, 245, 165) if ok_hand else (120, 170, 250))
-                    keys = "ESC: HOW TO PLAY  S: SLIDERS  R: RESTART  Q: QUIT"
+                    keys = "ESC: HOW TO PLAY  M: MAP  S: SLIDERS  R: RESTART  Q: QUIT"
                     (tw, _), _ = cv2.getTextSize(keys, cv2.FONT_HERSHEY_SIMPLEX, .45 * scale, max(1, int(scale)))
                     cv2.putText(frame, keys, (width - tw - int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX,
                                 .45 * scale, (215, 210, 225), max(1, int(scale)))
                     if not help_open and now - opened_at < 12:
                         put("press ESC to see how to play", hud_y - int(72 * scale), (255, 255, 255))
+                    if EXIT["old_camera_auto"] and now - opened_at < 15:
+                        put("OLD CAMERA MODE: the game closed by itself last time (see crash_log.txt)",
+                            hud_y - int(96 * scale), (90, 210, 250))
                     draw_settings(frame)
                     if help_open:
                         draw_help(frame, me.pid)
                     cv2.imshow(WINDOW, frame)
 
                     key = cv2.waitKey(1) & 0xFF
+                    spare = 1.0 / SCREEN_FPS - (time.monotonic() - loop_start)   # (waiting for the camera counts too)
+                    if spare > 0.002:
+                        time.sleep(spare)                       # (SCREEN_FPS, no faster: leave the computer to the hands)
                     if key == 27:                               # Esc: how-to-play screen on / off
                         help_open = not help_open
                     if key in (ord("q"), ord("Q")):
+                        EXIT["why"] = "Q pressed"
                         quit_game = True
                         break
                     if key in (ord("s"), ord("S")):
@@ -2291,6 +2884,16 @@ def main() -> None:
                             game.reset()
                         else:
                             link.send({"restart": 1})
+                    if key in (ord("m"), ord("M")):
+                        if hosting:                                 # 1P changes the map (2P follows)
+                            chosen = choose_map(background, game.map_id, cancel_ok=True)
+                            if chosen is None:
+                                quit_game = True
+                                break
+                            game.set_map(chosen)
+                            previous_time = time.monotonic()
+                        else:
+                            game.float_text(me, "1P PICKS THE MAP", (200, 200, 220), now)
                     if settings_dirty:
                         settings_dirty = False
                         if tracker_settings_dirty:
@@ -2299,7 +2902,13 @@ def main() -> None:
                             for slot in me.hands.values():
                                 slot.reset_tracking()
                             break
-                    if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                    try:
+                        hidden = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
+                    except cv2.error:
+                        hidden = True
+                    hidden_for = hidden_for + dt if hidden else 0.0   # (only if it stays so: Windows can say so for a
+                    if hidden_for > 0.3:                                #  moment while switching windows)
+                        EXIT["why"] = "the game window was closed (X / Alt+F4) or Windows hid it"
                         quit_game = True
                         break
             finally:
@@ -2311,16 +2920,32 @@ def main() -> None:
                 break
     finally:
         link.close()
-        camera.release()
+        reader.stop()
         cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
+    if CAMERA_THREAD and earlier_run_closed_by_itself():
+        CAMERA_THREAD = False                           # last time it vanished with the camera thread: the old way now
+        EXIT["old_camera_auto"] = True
+        print("上次遊戲自己關掉了：這次改用舊的鏡頭讀法 (CAMERA_THREAD = False)。")
+    crash_log = start_crash_log()
     try:
         main()
+        if crash_log:
+            crash_log.write(f"closed: {EXIT['why']}\n")
+            crash_log.flush()
+        if EXIT["why"] != "Q pressed":
+            print(f"\n遊戲結束了，原因 (why it ended): {EXIT['why']}")
+            try:
+                input("截圖這段文字傳給我，或把 crash_log.txt 傳給我。按 Enter 關閉。 (press Enter to close)")
+            except (EOFError, UnicodeEncodeError):
+                pass
     except Exception:                                   # keep the window open so the error can be read
-        import traceback
         traceback.print_exc()
+        if crash_log:
+            traceback.print_exc(file=crash_log)
+            crash_log.flush()
         try:
             input("\n出錯了:把上面的錯誤訊息截圖傳給我。按 Enter 關閉。 (Error above - press Enter to close)")
         except (EOFError, UnicodeEncodeError):
