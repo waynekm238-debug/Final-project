@@ -1,53 +1,80 @@
-"""Hand Fighter ONLINE - two players, two computers (each with its own webcam), same Wi-Fi.
-
-Install (on BOTH computers): python -m pip install opencv-python mediapipe
-Run:
-  computer 1 (1P, opens the room):  python hand_fighter_online.py host
-  computer 2 (2P, joins):           python hand_fighter_online.py join 192.168.x.x   (1P's IP, shown on 1P's screen)
-  (or just run it: pick 1P / 2P and type the IP in the game window)
-
-Each camera only sees its own player, so stand close and keep your hands big in the picture.
-1P's computer runs the game; 2P's computer reads 2P's hands and sends the moves over the Wi-Fi.
-Can't connect? Both on the same Wi-Fi (school Wi-Fi often blocks this: use a phone hotspot), allow
-Python when Windows Firewall asks (tick private AND public networks), check the IP.
-
-RIGHT hand (does everything)
-  move left / right ........ walk (small shaking is ignored: the hand must move a bit first)
-  flip it over ............. turn around (back of the hand to the camera); flip it back = turn back
-  palm OPEN, move UP ....... jump (any hand that is not a fist): 1 unit high, just onto a stone or platform
-                             in the air: hand down a bit, then UP again = DOUBLE JUMP (1 more unit)
-  FIST, move DOWN .......... duck: the body is 0.5 tall (dodges the slash, fits under low things); hand back up = stand
-  Stone and platforms are SOLID: you can't walk into them or jump up through them from below.
-  Hit boxes: a body is 1 tall (0.5 ducking), a sword wave 0.5; feet 0.5 up = jumped over low attacks.
-  flick the WRIST .......... sword slash (turn the palm quickly, like swinging a sword)
-  (open palm down / fist up do nothing, so you can move your hand back to the middle)
-
-  COMBOS - jump or duck and flick the wrist at the same time (or flick while in the air / ducking):
-  JUMP + flick ............. JUMP SLASH: chops down from above, ducking does NOT dodge it (12 damage)
-  DUCK + flick ............. LOW SLASH: sweeps the legs, only JUMPING dodges it (8 damage)
-  normal slash ............. ducking dodges it (8 damage)
-LEFT hand (skills; it never walks / jumps / slashes)
-  open hand PUSHED at the enemy ... SWORD WAVE: flies 4 units, 10 damage (jump over it; from the air: duck)
-  FIST up ......................... SHIELD: blocks everything for 1.5 s
-  FIST swiped left / right ........ DASH: 5 units that way, nothing hits you meanwhile
-  open hand up .................... HEAL: +15 HP
-  FIST slammed down ............... QUAKE: the floor shakes 3 units around you 0.35 s later, 8 damage (jump)
-
-Background: put a picture called background.png in the same folder and the game uses it
-(its floor at about 82 % of the height, where the fighters stand).
-
-Maps: 1P picks one of four after opening the room (1-4, or <- -> and Enter); M changes it during the game.
-
-Keys: Esc how to play, M map (1P), S sliders, R restart, Q quit.
 """
+Body Fighter TEST - the stick fighting game played with the WHOLE BODY (test version, only 4 moves).
 
+    走路  move your body left / right            -> the fighter walks
+    跳    really jump                            -> jump
+    蹲    squat down (stand up again to get up)  -> duck
+    揮劍  swing your RIGHT arm fast               -> slash (jump slash in the air, low slash while ducking)
+
+Skills (LEFT arm, like the left hand in the hand version):
+    劍氣  push your LEFT hand fast toward the enemy
+    衝刺  a quick big side step (dash that way)
+    盾    cross both arms in front of your chest (hold a moment)
+    補血  both hands up above your head (hold a moment)
+    震地  slam your LEFT hand down fast
+
+One person = 1P (2P stands still as a sparring dummy). Two people side by side = 1P is the one on the LEFT of the screen.
+Stand 2~3 m from the camera so it sees you from head to knees (better: to the feet).
+
+Keys:  ESC all moves   T / Tab / left-right arrows art style   M map   R restart   Q quit
+ONE FILE: no other game file is needed (the game itself is inside). Needs: pip install mediapipe opencv-python pillow
+"""
+import faulthandler
+import json
+from collections import deque
+import math
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+from urllib.request import urlretrieve
+
+BODY_LOG = Path(__file__).resolve().with_name("body_crash_log.txt")
+try:
+    _LOG = open(BODY_LOG, "w", encoding="utf-8", buffering=1)
+    faulthandler.enable(file=_LOG)                      # even a hard crash inside the tracker is written down
+except OSError:
+    _LOG = None
+
+
+def log_step(text):
+    """Write how far the start got (body_crash_log.txt), so a game that just vanishes still tells where."""
+    print(text)
+    if _LOG:
+        _LOG.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+        _LOG.flush()
+
+
+def _stop(msg):
+    log_step("ERROR: " + msg)
+    try:
+        input("按 Enter 關閉...")
+    except EOFError:
+        pass
+    raise SystemExit(1)
+
+
+log_step(f"Python {sys.version.split()[0]}")
+try:
+    import cv2
+    import mediapipe as mp
+    import numpy as np
+    log_step(f"opencv {cv2.__version__}, mediapipe {mp.__version__}")
+except Exception as exc:
+    _stop(f"缺少套件，請在命令列執行：pip install mediapipe opencv-python pillow\n{exc!r}")
+
+
+# ====================================================================================================
+# THE GAME (the same as hand_fighter_2p.py - built in, so this one file is all you need)
+# ====================================================================================================
 import ctypes
 import faulthandler
 from collections import deque
 import json
 import math
 import os
-import socket
 import sys
 import threading
 import time
@@ -61,7 +88,7 @@ import mediapipe as mp
 import numpy as np
 
 
-WINDOW = "Hand Fighter ONLINE"
+WINDOW = "Hand Fighter 2P"
 TOO_DARK = 60               # camera picture darker than this (0~255) -> "TOO DARK" warning
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -76,9 +103,8 @@ HAND_CONNECTIONS = (
     (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20),
 )
 
-# Set to True if the player at THIS computer is left-handed: the LEFT hand does everything.
-LEFT_HANDED = False
-SWAP_HANDS = {1: LEFT_HANDED, 2: False}   # (key 1 = the player at this computer)
+# Set to True for a left-handed player: the LEFT hand does everything, the RIGHT hand is for skills.
+SWAP_HANDS = {1: False, 2: False}
 # When only ONE of a player's hands is visible, the game needs to know if it is the left or the right
 # one. Whenever both hands are up it learns how MediaPipe labels them (on some computers the labels
 # are swapped, so it can't just trust them). What it learned is saved for next time.
@@ -95,7 +121,7 @@ CROSS_PENALTY = 0.08        # hand is on the other player's half -> this much le
 FIX_FRAMES = 6              # MediaPipe says this many frames in a row that the hands are swapped -> swap
 HANDS_APART = 0.12          # a player's two hands farther apart than this: trust where they are
 YOUNG = 0.25                # a hand that appeared less than this long ago can still be re-sorted by position
-SOLO = {"on": True}         # online: this camera only sees this computer's player
+SOLO = {"on": False}        # key 1: solo test - every hand belongs to 1P (one person can test both hands)
 
 # Finding hands: MediaPipe shrinks the picture a lot before looking for palms, so small hands far away
 # get missed. With two players, the left and right halves are searched separately (each hand looks
@@ -117,7 +143,7 @@ SWIPE_MAX_SECONDS = 0.45
 JUMP_MIN_Y = 0.07           # the open hand moves up this much (part of the picture height) -> jump
 GESTURE_COOLDOWN = 0.25     # per hand: ignore gestures briefly so the hand coming back doesn't count (was 0.35)
 MOVE_GAIN = 1.0             # walking: the hand moving across the whole camera picture walks MAP_W x this many units
-                            # (1.0 = 15 units = the whole map; 1/10 of the picture = 1.5 units)
+                            # (1.0 = 11 units = the whole map; 1/10 of the picture = 1.1 units)
 WALK_MAX_SPEED = 8.0        # walking never goes faster than this (units per second); the fighter walks the
                             # hand's distance smoothly, every screen frame, instead of in jumps
 WALK_BACKLOG = 3.0          # at most this much walking (units) can be waiting (a very fast hand move)
@@ -132,6 +158,9 @@ TURN_HOLD = 0.15            # right hand flipped over for this long (seconds) = 
 HAND_SIDE_MIN = 0.25        # how flat the palm / the back must face the camera to count (0 = edge-on, 1 = flat)
 NORMAL_SIDE = -1            # -1: palm to the camera = normal, back of the hand = turned around
                             # (if it is the wrong way round on your camera, use 1)
+SHOW_INFO = False           # False: a clean screen (no hand tracking lines, no info text). Press H in the game to
+                            # show / hide them (handy when setting up the camera)
+VIEW = {"info": SHOW_INFO}
 SCREEN_FPS = 60             # the screen draws this often, whatever speed the camera has (the camera has its own thread)
 CAMERA_GIVE_UP = 5.0        # no picture from the camera for this long (seconds) = it really stopped (a webcam often
                             # fails a few reads while it starts up: those are just tried again)
@@ -151,8 +180,10 @@ FIST_FINGERS = 3            # this many curled fingers = fist
 FIST_KEEP = 0.35            # the hand counts as a fist for this long after it was last seen as one
 
 # ---------------- world size: game distances below are in UNITS (one player = 1 wide, 1 tall) ----------------
-MAP_W = 15.0                # the whole map is 15 units long ...
-MAP_H = 4.0                 # ... and 4 units tall. All of it fits on the screen (1 unit = 128 px on 1920 x 1080)
+MAP_W = 11.0                # the whole map is 11 units long ...
+HAND_PANEL_W = 2.0          # hand windows left and right of the map, this many units wide: the knuckles the camera
+                            # sees, left hand left, right hand right. 2 + 11 + 2 = 15 units across the screen
+MAP_H = 4.0                 # ... and 4 units tall. All of it fits on the screen (1 unit = 140 px on 1920 x 1080)
 PLAYER_W = 1.0              # a player is 1 unit wide (two players can't overlap) ...
 PLAYER_H = 1.0              # ... and 1 unit tall
 CROUCH_H = 0.5              # ducking: the body is only 0.5 tall (normal slashes and air waves go over it,
@@ -171,23 +202,22 @@ LAVA_TICK = 0.4             # ... every this many seconds
 #   platform = thin floating platform: jump up through it from below, land on it from above
 #   lava     = floor that hurts while you stand in it
 MAPS = [
-    {"name": "競技場", "en": "ARENA", "start": (4.2, 10.8),
+    {"name": "競技場", "en": "ARENA", "start": (3.0, 8.0),
      "desc": "平坦的地面，面對面決勝負。", "desc_en": "Flat ground: face to face.",
      "terrain": []},
-    {"name": "空中平台", "en": "SKY PLATFORMS", "start": (4.2, 10.8),
+    {"name": "空中平台", "en": "SKY PLATFORMS", "start": (2.0, 9.0),
      "desc": "平台是實心的。兩邊高 2 格要連跳上去，中間高 2.6 格。",
      "desc_en": "Solid platforms: the side ones are 2 high (double jump from beside them), the middle one 2.6.",
-     "terrain": [("platform", 2.0, 5.0, 2.0), ("platform", 10.0, 13.0, 2.0), ("platform", 6.3, 8.7, 2.6)]},
-    {"name": "山丘", "en": "HILL", "start": (3.0, 12.0),
-     "desc": "中間是高地，走上台階就到；兩邊 1 格高的石柱可以跳上去，還能擋劍氣。",
-     "desc_en": "High ground in the middle (walk up the steps); 1-high stone pillars block waves - jump onto them.",
-     "terrain": [("block", 4.5, 5.5, 0.3), ("block", 5.5, 9.5, 0.6), ("block", 9.5, 10.5, 0.3),
-                 ("block", 1.3, 1.8, 1.0), ("block", 13.2, 13.7, 1.0)]},
-    {"name": "熔岩", "en": "LAVA", "start": (2.0, 13.0),
+     "terrain": [("platform", 1.0, 3.0, 2.0), ("platform", 4.5, 6.5, 2.6), ("platform", 8.0, 10.0, 2.0)]},
+    {"name": "山丘", "en": "HILL", "start": (1.5, 9.5),
+     "desc": "中間是高地，走上台階就到。站在高處，地上的劍氣打不到你。",
+     "desc_en": "High ground in the middle (walk up the steps): ground waves can't reach you up there.",
+     "terrain": [("block", 2.5, 4.5, 0.3), ("block", 4.5, 6.5, 0.6), ("block", 6.5, 8.5, 0.3)]},
+    {"name": "熔岩", "en": "LAVA", "start": (1.0, 10.0),
      "desc": "熔岩會一直扣血。上面的平台是實心的，跳上去走過去。",
      "desc_en": "Lava burns while you stand in it - cross on the platforms above. A stone block in the middle.",
-     "terrain": [("lava", 3.5, 5.5, 0.0), ("lava", 9.5, 11.5, 0.0), ("platform", 3.3, 5.7, 1.0),
-                 ("platform", 9.3, 11.7, 1.0), ("block", 6.8, 8.2, 0.5)]},
+     "terrain": [("lava", 2.0, 4.0, 0.0), ("lava", 7.0, 9.0, 0.0), ("platform", 2.0, 4.0, 1.0),
+                 ("platform", 7.0, 9.0, 1.0), ("block", 4.5, 6.5, 0.5)]},
 ]
 
 # ---------------- combat ----------------
@@ -242,7 +272,7 @@ SKILLS = ("wave", "shield", "dash", "heal", "quake")
 SKILL_COOLDOWN = {"wave": WAVE_COOLDOWN, "shield": SHIELD_COOLDOWN, "dash": DASH_COOLDOWN,
                   "heal": HEAL_COOLDOWN, "quake": QUAKE_COOLDOWN}
 ATTACK_SECONDS = 0.42       # time between slashes (was 0.55)
-SLASH_REACH = 1.1           # the sword reaches this far past the front of your body (units)
+SLASH_REACH = 1.0           # the sword reaches this far past the front of your body (units): 1 unit
 KNOCKBACK = 0.2             # a hit pushes the other player back this far (units)
 JUMP_HEIGHT = 1.2           # a jump goes this high (units): just onto a 1-unit block or platform, never 2
 JUMP_GRAVITY = 20.0         # units per second per second
@@ -263,10 +293,132 @@ def ensure_model() -> Path:
     return MODEL_PATH
 
 
+THEMES = {        # art styles (T in the game). Colours are BGR. 1P stays yellow and 2P blue in every style.
+    "classic": {"zh": "經典", "en": "CLASSIC", "ink": (225, 235, 245), "head_fill": (20, 18, 30), "head_shadow": True,
+                "body": 1.0, "glow": False,
+                "block": (72, 62, 92), "block_line": (58, 50, 76), "block_edge": (120, 104, 150), "block_top": (185, 170, 215),
+                "plat": (98, 82, 132), "plat_top": (210, 198, 240), "plat_end": (190, 170, 255),
+                "lava": (20, 75, 230), "lava_top": (90, 205, 255), "bubble": (60, 170, 255),
+                "shadow": (18, 18, 28), "edge": (90, 75, 120), "panel": (22, 16, 30)},
+    "neon": {"zh": "霓虹", "en": "NEON", "ink": (255, 250, 245), "head_fill": (12, 4, 16), "head_shadow": False,
+             "body": 0.8, "glow": True,
+             "block": (26, 8, 30), "block_line": (70, 20, 80), "block_edge": (255, 220, 40), "block_top": (255, 255, 140),
+             "plat": (40, 10, 44), "plat_top": (255, 90, 255), "plat_end": (255, 255, 60),
+             "lava": (60, 20, 255), "lava_top": (170, 120, 255), "bubble": (200, 150, 255),
+             "shadow": (60, 0, 70), "edge": (255, 40, 200), "panel": (10, 4, 14)},
+    "ink": {"zh": "水墨", "en": "INK", "ink": (30, 30, 36), "head_fill": (212, 226, 234), "head_shadow": False,
+            "body": 1.15, "glow": False,
+            "block": (128, 132, 136), "block_line": (100, 104, 108), "block_edge": (45, 45, 50), "block_top": (25, 25, 30),
+            "plat": (70, 96, 122), "plat_top": (32, 42, 52), "plat_end": (45, 45, 190),
+            "lava": (45, 65, 200), "lava_top": (70, 120, 235), "bubble": (95, 150, 240),
+            "shadow": (150, 158, 164), "edge": (120, 124, 130), "panel": (58, 58, 64)},
+    "sunset": {"zh": "夕陽剪影", "en": "SUNSET", "ink": (28, 12, 32), "head_fill": (28, 12, 32), "head_shadow": False,
+               "body": 1.6, "glow": False,
+               "block": (30, 13, 34), "block_line": (30, 13, 34), "block_edge": (30, 13, 34), "block_top": (90, 155, 255),
+               "plat": (30, 13, 34), "plat_top": (90, 155, 255), "plat_end": (70, 120, 255),
+               "lava": (30, 60, 235), "lava_top": (90, 185, 255), "bubble": (120, 215, 255),
+               "shadow": (22, 8, 26), "edge": (50, 25, 60), "panel": (30, 13, 34)},
+}
+THEME_ORDER = ("classic", "neon", "ink", "sunset")
+THEME = dict(THEMES["classic"], name="classic")
+
+
+def set_theme(name):
+    """Switch the art style (the background must be made again: make_background)."""
+    THEME.clear()
+    THEME.update(THEMES.get(name, THEMES["classic"]), name=name if name in THEMES else "classic")
+
+
+def _gradient(height, width, stops):
+    """A top-to-bottom colour gradient. stops = [(0..1, BGR), ...]."""
+    ys = np.linspace(0.0, 1.0, height)
+    col = np.zeros((height, 3), np.float32)
+    for c in range(3):
+        col[:, c] = np.interp(ys, [s for s, _ in stops], [rgb[c] for _, rgb in stops])
+    return np.repeat(col[:, None, :], width, axis=1).astype(np.uint8)
+
+
+def _ridge(width, base, amp, seed, waves=4):
+    """A wavy hill / mountain line: y for every x."""
+    rnd = np.random.default_rng(seed)
+    xs = np.arange(width) / width
+    y = np.full(width, float(base))
+    for k in range(1, waves + 1):
+        y += amp / k * np.sin(xs * math.pi * (k * 1.7 + rnd.random()) + rnd.random() * 6.28)
+    return y
+
+
+def _fill_below(frame, ys, color, until=None):
+    h, w = frame.shape[:2]
+    pts = [(x, int(ys[x])) for x in range(0, w, 4)] + [(w - 1, int(ys[-1])), (w - 1, until or h), (0, until or h)]
+    cv2.fillPoly(frame, [np.array(pts, np.int32)], color)
+
+
+def make_themed_background(width, height):
+    """The background for the neon / ink / sunset styles (None = the classic one)."""
+    name, W, H = THEME["name"], width, height
+    floor_y = int(H * .82)
+    s = H / 480
+    if name == "neon":
+        frame = _gradient(H, W, [(0, (14, 4, 18)), (0.6, (40, 8, 46)), (1, (10, 2, 14))])
+        rnd = np.random.default_rng(3)
+        for _ in range(int(W * H / 9000)):                                  # stars
+            x, y = int(rnd.random() * W), int(rnd.random() * H * 0.6)
+            cv2.circle(frame, (x, y), 1, (200, 200, 255) if rnd.random() < .5 else (255, 230, 200), -1)
+        tile = max(12, int(24 * s))
+        for i in range(0, W, tile * 3):                                     # outlined skyline
+            bh = int(H * (0.12 + ((i // max(1, tile * 3)) * 7 % 5) * 0.03))
+            cv2.rectangle(frame, (i, floor_y - bh), (i + tile * 2, floor_y), (30, 6, 36), -1)
+            cv2.rectangle(frame, (i, floor_y - bh), (i + tile * 2, floor_y), (180, 40, 160), max(1, int(s)))
+        cv2.rectangle(frame, (0, floor_y), (W, H), (12, 2, 16), -1)
+        for x in range(-W, W * 2, tile * 3):                                # glowing floor grid
+            cv2.line(frame, (W // 2, floor_y), (x, H), (150, 30, 140), max(1, int(s)))
+        y, gap = floor_y, max(3, int(4 * s))
+        while y < H:
+            cv2.line(frame, (0, y), (W, y), (150, 30, 140), max(1, int(s)))
+            gap = int(gap * 1.45) + 1
+            y += gap
+        cv2.line(frame, (0, floor_y), (W, floor_y), (255, 120, 255), max(2, int(3 * s)))
+        return frame
+    if name == "ink":
+        frame = _gradient(H, W, [(0, (45, 45, 50)), (0.13, (70, 70, 76)), (0.22, (212, 226, 234)), (1, (212, 226, 234))])   # paper, dark top for the HUD
+        noise = np.random.default_rng(5).normal(0, 4, (H, W, 1)).astype(np.int16)
+        frame = np.clip(frame.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+        cv2.circle(frame, (int(W * 0.78), int(H * 0.30)), int(H * 0.06), (60, 60, 185), -1)   # red sun
+        for k, (base, amp, col) in enumerate(((0.52, 0.10, (178, 186, 190)), (0.62, 0.08, (140, 148, 152)), (0.72, 0.06, (100, 106, 110)))):
+            layer = frame.copy()
+            _fill_below(layer, _ridge(W, H * base, H * amp, 10 + k), col)
+            layer = cv2.GaussianBlur(layer, (0, 0), max(1.0, 3.0 * s * (3 - k)))   # ink wash
+            frame = cv2.addWeighted(frame, 0.25, layer, 0.75, 0)
+        cv2.rectangle(frame, (0, floor_y), (W, H), (48, 48, 54), -1)       # dark ink ground (the HUD text below is white)
+        rnd = np.random.default_rng(7)
+        for _ in range(40):                                                 # brush strokes
+            y = int(floor_y + rnd.random() * (H - floor_y))
+            x = int(rnd.random() * W)
+            cv2.line(frame, (x, y), (x + int(rnd.random() * W * 0.2), y + int(rnd.random() * 3)), (70, 70, 76), max(1, int(2 * s)))
+        cv2.line(frame, (0, floor_y), (W, floor_y), (25, 25, 30), max(2, int(4 * s)))
+        return frame
+    if name == "sunset":
+        frame = _gradient(H, W, [(0, (70, 22, 60)), (0.4, (95, 70, 205)), (0.75, (110, 165, 255)), (1, (120, 190, 255))])
+        cv2.circle(frame, (W // 2, int(H * 0.66)), int(H * 0.16), (150, 220, 255), -1)          # the sun
+        glow = np.zeros_like(frame)
+        cv2.circle(glow, (W // 2, int(H * 0.66)), int(H * 0.24), (60, 120, 160), -1)
+        frame = cv2.add(frame, cv2.GaussianBlur(glow, (0, 0), H * 0.05))
+        _fill_below(frame, _ridge(W, H * 0.70, H * 0.05, 21), (60, 28, 70))  # far hills
+        _fill_below(frame, _ridge(W, H * 0.77, H * 0.03, 22), (40, 18, 48))  # near hills
+        cv2.rectangle(frame, (0, floor_y), (W, H), (20, 8, 24), -1)
+        cv2.line(frame, (0, floor_y), (W, floor_y), (90, 155, 255), max(1, int(2 * s)))   # rim of light
+        return frame
+    return None
+
+
 def make_background(width: int, height: int):
-    custom = load_custom_background(width, height)     # background.png next to this file, if there is one
+    custom = load_custom_background(width, height) if THEME["name"] == "classic" else None   # background.png: classic style only
     if custom is not None:
         return custom
+    themed = make_themed_background(width, height)
+    if themed is not None:
+        return themed
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     for i in range(24):
         y0, y1 = i * height // 24, (i + 1) * height // 24
@@ -341,19 +493,26 @@ SWING_ARCS = {"normal": (-135, 40), "jump": (-170, 80), "low": (-15, 70)}   # sw
 
 
 def draw_stick_fighter(frame, x, ground_y, scale, phase, attacking, facing=1, crouch=0.0,
-                       airborne=False, accent=P1_ACCENT, flash=False, kind="normal") -> None:
-    """Draw one fighter. facing +1 looks right, -1 looks left. crouch 0 standing ~ 1 ducking."""
+                       airborne=False, accent=P1_ACCENT, flash=False, kind="normal", _glow=False) -> None:
+    """Draw one fighter. facing +1 looks right, -1 looks left. crouch 0 standing ~ 1 ducking.
+    Colours and line width come from the art style (THEME); the neon style draws a glow under it first."""
+    if THEME["glow"] and not _glow:
+        draw_stick_fighter(frame, x, ground_y, scale, phase, attacking, facing, crouch, airborne, accent, flash, kind, _glow=True)
     f = 1 if facing >= 0 else -1
-    ink = (90, 90, 255) if flash else (225, 235, 245)
+    ink = (90, 90, 255) if flash else THEME["ink"]
     acc = (80, 80, 255) if flash else accent
-    body = max(2, int(7 * scale))
+    if _glow:
+        ink = acc = tuple(int(c * 0.45) for c in acc)
+    body = max(2, int(7 * scale * THEME["body"] * (2.8 if _glow else 1.0)))
     sy = scale * (1.0 - 0.38 * crouch)          # ducking squashes the body
 
     lunge = int((18 * scale) * math.sin(math.pi * min(1.0, max(0.0, phase)))) if attacking else 0
     x += f * lunge
     head_r = max(4, int(22 * scale))
     head = (x, ground_y - int(190 * sy))
-    cv2.circle(frame, (head[0] + 4 * f, head[1] + 5), head_r, (20, 18, 30), -1)
+    if not _glow:
+        off = (4 * f, 5) if THEME["head_shadow"] else (0, 0)
+        cv2.circle(frame, (head[0] + off[0], head[1] + off[1]), head_r, THEME["head_fill"], -1)
     cv2.circle(frame, head, head_r, ink, body)
     ex0, ex1 = head[0] + f * int(7 * scale), head[0] + f * int(11 * scale)
     cv2.rectangle(frame, (min(ex0, ex1), head[1] - int(3 * scale)), (max(ex0, ex1), head[1] + int(2 * scale)), acc, -1)
@@ -408,29 +567,29 @@ def draw_terrain(frame, terrain, sx, sy, U, now):
         x0, x1 = sx(t["x0"]), sx(t["x1"])
         if t["kind"] == "block":
             top = sy(t["top"])
-            cv2.rectangle(frame, (x0, top), (x1, floor), (72, 62, 92), -1)
+            cv2.rectangle(frame, (x0, top), (x1, floor), THEME["block"], -1)
             for k in range(1, int(t["top"] / 0.3) + 1):                  # stone layers
                 yy = sy(t["top"] - k * 0.3)
                 if yy < floor:
-                    cv2.line(frame, (x0, yy), (x1, yy), (58, 50, 76), max(1, int(0.02 * U)))
-            cv2.rectangle(frame, (x0, top), (x1, floor), (120, 104, 150), max(1, int(0.03 * U)))
-            cv2.line(frame, (x0, top), (x1, top), (185, 170, 215), max(2, int(0.05 * U)))
+                    cv2.line(frame, (x0, yy), (x1, yy), THEME["block_line"], max(1, int(0.02 * U)))
+            cv2.rectangle(frame, (x0, top), (x1, floor), THEME["block_edge"], max(1, int(0.03 * U)))
+            cv2.line(frame, (x0, top), (x1, top), THEME["block_top"], max(2, int(0.05 * U)))
         elif t["kind"] == "platform":
             top = sy(t["top"])
             th = max(3, int(PLATFORM_T * U))                                # (as thick as it is solid)
-            cv2.rectangle(frame, (x0, top), (x1, top + th), (98, 82, 132), -1)
-            cv2.line(frame, (x0, top), (x1, top), (210, 198, 240), max(2, int(0.04 * U)))
+            cv2.rectangle(frame, (x0, top), (x1, top + th), THEME["plat"], -1)
+            cv2.line(frame, (x0, top), (x1, top), THEME["plat_top"], max(2, int(0.04 * U)))
             for xx in (x0 + th, x1 - th):                                  # little glowing ends
-                cv2.circle(frame, (xx, top + th // 2), max(2, th // 2), (190, 170, 255), -1)
+                cv2.circle(frame, (xx, top + th // 2), max(2, th // 2), THEME["plat_end"], -1)
         else:                                                              # lava
             top = floor - max(3, int(0.08 * U))
-            cv2.rectangle(frame, (x0, top), (x1, floor + max(3, int(0.12 * U))), (20, 75, 230), -1)
+            cv2.rectangle(frame, (x0, top), (x1, floor + max(3, int(0.12 * U))), THEME["lava"], -1)
             n = max(2, int((t["x1"] - t["x0"]) * 3))
             for k in range(n):                                             # bubbles
                 bx = x0 + int((k + 0.5) / n * (x1 - x0))
                 ph = (now * 1.7 + k * 0.37) % 1.0
-                cv2.circle(frame, (bx, top - int(ph * 0.25 * U)), max(2, int((1 - ph) * 0.05 * U)), (60, 170, 255), -1)
-            cv2.line(frame, (x0, top), (x1, top), (90, 205, 255), max(2, int(0.04 * U)))
+                cv2.circle(frame, (bx, top - int(ph * 0.25 * U)), max(2, int((1 - ph) * 0.05 * U)), THEME["bubble"], -1)
+            cv2.line(frame, (x0, top), (x1, top), THEME["lava_top"], max(2, int(0.04 * U)))
 
 
 def map_preview(map_id, w, h):
@@ -627,6 +786,219 @@ class CameraReader:
             self.camera.release()
 
 
+SETTINGS_FILE = Path(__file__).resolve().with_name("hand_fighter_settings.json")
+SETTING_ROWS = (    # key, label, label in English, lowest, highest, step, how the value is shown, what it does
+    ("camera", "鏡頭亮度", "CAMERA BRIGHTNESS", 0.5, 3.0, 0.1, "{:.1f}x",
+     "房間暗、抓不到手時調高：把鏡頭畫面調亮再找手", "Turn up in a dark room: the camera picture is brightened"),
+    ("hand", "手部追蹤靈敏度", "HAND TRACKING", 1, 10, 1, "{:.0f}",
+     "越高越容易抓到手；太高會把別的東西當成手", "Higher finds hands more easily; too high sees hands in other things"),
+    ("resolution", "辨識解析度", "TRACKING RESOLUTION", 320, 640, 40, "{:.0f}",
+     "越高越準，但電腦比較慢；卡的話調低", "Higher is more exact but slower; turn down if the game lags"),
+    ("sensitivity", "移動靈敏度", "MOVE SENSITIVITY", 0.2, 2.0, 0.1, "{:.1f}x",
+     "手移動同樣的距離，人物走多遠、動作多容易觸發", "How far the fighter walks for the same hand move"),
+    ("shake", "防手抖", "ANTI-SHAKE", 0, 10, 1, "{:.0f}",
+     "越高越不會抖，但手要多移動一點才會走；0 = 關掉", "Higher = steadier, but the hand must move more first; 0 = off"),
+    ("style", "畫風", "ART STYLE", 0, 3, 1, "STYLE",
+     "經典／霓虹／水墨／夕陽剪影（遊戲中按 T 或 Tab 也能換）", "classic / neon / ink / sunset (T or Tab in the game too)"),
+)
+DEFAULT_SETTINGS = {"camera": 1.0, "hand": 7, "resolution": 640, "sensitivity": 1.0, "shake": 3, "theme": "classic", "style": 0}
+TRACKER_SETTINGS = ("hand", "resolution")   # changing these restarts the hand finder
+
+
+def load_settings():
+    """The settings from SETTINGS_FILE (made by the S window), or the defaults."""
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    for key, _, _, low, high, step, *_ in SETTING_ROWS:
+        value = saved.get(key)
+        if isinstance(value, (int, float)):
+            settings[key] = min(high, max(low, round(low + round((value - low) / step) * step, 2)))
+    if saved.get("theme") in THEMES:
+        settings["theme"] = saved["theme"]                 # the art style (T in the game)
+    settings["style"] = THEME_ORDER.index(settings["theme"])   # (the same art style as a number for the S window)
+    return settings
+
+
+def sync_theme(settings):
+    """Use the art style chosen in settings["style"] (S window / T / Tab). True if it changed (make the background again)."""
+    name = THEME_ORDER[int(settings["style"]) % len(THEME_ORDER)]
+    if name == THEME["name"]:
+        return False
+    set_theme(name)
+    settings["theme"] = name
+    return True
+
+
+def save_settings(settings):
+    try:
+        SETTINGS_FILE.write_text(json.dumps(settings, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def hand_confidences(level):
+    """Hand tracking sensitivity 1..10 -> the hand finder's (detection, presence, tracking) confidences.
+    Higher sensitivity = lower confidence needed. 7 = 0.40 / 0.35 / 0.35."""
+    detect = round(0.70 - 0.05 * (level - 1), 2)
+    return detect, round(max(0.1, detect - 0.05), 2), round(max(0.1, detect - 0.05), 2)
+
+
+def shake_deadzone(level):
+    """Anti-shake 0..10 -> how far the hand must move (part of the picture) before the fighter walks."""
+    return 0.005 * level
+
+
+WIN_ARROWS = {2490368: "up", 2621440: "down", 2424832: "left", 2555904: "right"}
+OTHER_ARROWS = {0xFF52: "up", 0xFF54: "down", 0xFF51: "left", 0xFF53: "right",      # Linux
+                63232: "up", 63233: "down", 63234: "left", 63235: "right"}           # macOS
+
+
+def read_key():
+    """(key as a character code or 255, arrow "up"/"down"/"left"/"right" or None). Arrow keys never come back as a
+    letter (on Linux the Left arrow & 0xFF would be "Q", and quit the game)."""
+    raw = cv2.waitKeyEx(1)
+    if raw == -1:
+        return 255, None
+    if raw in WIN_ARROWS:
+        return 255, WIN_ARROWS[raw]
+    code = raw & 0xFFFF
+    if code in OTHER_ARROWS:
+        return 255, OTHER_ARROWS[code]
+    if code > 255:
+        return 255, None
+    return code, None
+
+
+class SettingsPanel:
+    """S in the game: camera brightness, hand tracking sensitivity, tracking resolution, move sensitivity and
+    anti-shake. Mouse: click / drag a bar. Keys: up / down pick a row, left / right change it.
+    It sits in the middle, so the hand windows stay visible while you tune. Saved to SETTINGS_FILE."""
+
+    def __init__(self, settings, width, height, scale):
+        self.s = settings
+        self.width, self.height = width, height
+        self.ui = max(0.8, min(1.3, scale))
+        self.visible = False
+        self.row = 0
+        self.drag = None
+        self.dirty = False                              # something changed: save it
+        self.tracker_dirty = False                      # hand tracking / resolution changed: restart the hand finder
+        self.changed_at = 0.0
+        self.pics = {}
+        self.zh = None                                  # Chinese font found? (looked up once)
+
+    def layout(self):
+        ui = self.ui
+        pw, ph = int(560 * ui), int((92 + len(SETTING_ROWS) * 48 + 46) * ui)
+        px, py = self.width // 2 - pw // 2, int(0.13 * self.height)
+        bar = (px + int(215 * ui), px + pw - int(95 * ui))
+        rows = [py + int((92 + i * 48) * ui) for i in range(len(SETTING_ROWS))]
+        return px, py, pw, ph, bar, rows
+
+    def set(self, i, value):
+        key, _, _, low, high, step, *_ = SETTING_ROWS[i]
+        value = min(high, max(low, round(low + round((value - low) / step) * step, 2)))
+        if value != self.s[key]:
+            self.s[key] = value
+            self.dirty = True
+            self.tracker_dirty = self.tracker_dirty or key in TRACKER_SETTINGS
+            self.changed_at = time.monotonic()
+
+    def arrow(self, which):
+        if which in ("up", "down"):
+            self.row = (self.row + (1 if which == "down" else -1)) % len(SETTING_ROWS)
+        else:
+            key, _, _, low, high, step, *_ = SETTING_ROWS[self.row]
+            self.set(self.row, self.s[key] + (step if which == "right" else -step))
+
+    def mouse(self, event, x, y, flags, _parameter=None):
+        if not self.visible:
+            return
+        _, _, _, _, (b0, b1), rows = self.layout()
+        if event == cv2.EVENT_LBUTTONDOWN:
+            for i, ry in enumerate(rows):
+                if b0 - 15 <= x <= b1 + 15 and abs(y - ry) <= int(16 * self.ui):
+                    self.drag = self.row = i
+                    break
+        if self.drag is not None and event in (cv2.EVENT_LBUTTONDOWN, cv2.EVENT_MOUSEMOVE, cv2.EVENT_LBUTTONUP):
+            key, _, _, low, high, *_ = SETTING_ROWS[self.drag]
+            self.set(self.drag, low + max(0.0, min(1.0, (x - b0) / max(1, b1 - b0))) * (high - low))
+            if event == cv2.EVENT_LBUTTONUP:
+                self.drag = None
+
+    def settled(self, now):
+        """No change for a moment and not dragging: time to save / restart the hand finder."""
+        return self.drag is None and time.monotonic() - self.changed_at > 0.5
+
+    def _pic(self, text, size, color):
+        """A text picture (Chinese works: the help screen's font), made once."""
+        key = (text, size, color)
+        if key not in self.pics:
+            from PIL import Image, ImageDraw
+            font, _ = _help_font(size)
+            box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+            w, h = box[2] - box[0] + 4, box[3] - box[1] + 6
+            mask = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(mask).text((2 - box[0], 2 - box[1]), text, font=font, fill=255)
+            m = np.asarray(mask, np.float32)[:, :, None] / 255.0
+            self.pics[key] = (m, np.array(color, np.float32))
+        return self.pics[key]
+
+    def _text(self, frame, text, x, y, size, color, center=False):
+        m, col = self._pic(text, size, color)
+        h, w = m.shape[:2]
+        if center:                                      # (else x is the left end)
+            x -= w // 2
+        y -= h // 2
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(frame.shape[1], x + w), min(frame.shape[0], y + h)
+        if x1 <= x0 or y1 <= y0:
+            return
+        mm = m[y0 - y:y1 - y, x0 - x:x1 - x]
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+        frame[y0:y1, x0:x1] = (roi * (1 - mm) + col * mm).astype(np.uint8)
+
+    def draw(self, frame):
+        if not self.visible:
+            return
+        ui = self.ui
+        px, py, pw, ph, (b0, b1), rows = self.layout()
+        if self.zh is None:
+            self.zh = _help_font(10)[1]
+        zh = self.zh
+        roi = frame[max(0, py):py + ph, max(0, px):px + pw]
+        roi[:] = (roi * 0.12 + np.array((40, 26, 30)) * 0.88).astype(roi.dtype)
+        cv2.rectangle(frame, (px, py), (px + pw, py + ph), (130, 105, 230), max(2, int(3 * ui)))
+        self._text(frame, "設定" if zh else "SETTINGS", px + pw // 2, py + int(30 * ui), int(28 * ui), (245, 245, 255), center=True)
+        self._text(frame, "滑鼠拖拉，或 ↑↓ 選擇、←→ 調整　　S 關閉" if zh else "drag with the mouse, or up / down + left / right    S: close",
+                   px + pw // 2, py + int(60 * ui), int(16 * ui), (180, 175, 205), center=True)
+        for i, ry in enumerate(rows):
+            key, label, label_en, low, high, step, fmt, tip, tip_en = SETTING_ROWS[i]
+            chosen = i == self.row
+            if chosen:
+                cv2.rectangle(frame, (px + int(8 * ui), ry - int(20 * ui)), (px + pw - int(8 * ui), ry + int(20 * ui)), (80, 60, 110), -1)
+            self._text(frame, label if zh else label_en, px + int(22 * ui), ry, int(20 * ui),
+                       (255, 245, 190) if chosen else (235, 235, 255))
+            ratio = (self.s[key] - low) / (high - low)
+            th = max(5, int(8 * ui))
+            cv2.line(frame, (b0, ry), (b1, ry), (95, 90, 125), th)
+            knob_x = int(b0 + ratio * (b1 - b0))
+            cv2.line(frame, (b0, ry), (knob_x, ry), (130, 105, 230), th)
+            k = max(6, int(9 * ui))
+            cv2.rectangle(frame, (knob_x - k, ry - k), (knob_x + k, ry + k), (255, 245, 190), -1)
+            if fmt == "STYLE":                          # art style: its name
+                t = THEMES[THEME_ORDER[int(self.s[key])]]
+                self._text(frame, t["zh"] if zh else t["en"], b1 + int(12 * ui), ry, int(17 * ui),
+                           (255, 245, 190) if chosen else (235, 235, 255))
+                continue
+            cv2.putText(frame, fmt.format(self.s[key]), (b1 + int(18 * ui), ry + int(7 * ui)), cv2.FONT_HERSHEY_SIMPLEX,
+                        .6 * ui, (255, 245, 190) if chosen else (235, 235, 255), max(1, int(2 * ui)))
+        tip, tip_en = SETTING_ROWS[self.row][7:9]
+        self._text(frame, tip if zh else tip_en, px + pw // 2, py + ph - int(24 * ui), int(17 * ui), (160, 220, 255), center=True)
+
+
 CRASH_LOG = Path(__file__).resolve().with_name("crash_log.txt")
 EXIT = {"why": "?", "old_camera_auto": False}  # why the game ended (written to crash_log.txt)
 
@@ -683,6 +1055,7 @@ class HandSlot:
         self.wrist = None               # wrist position this frame (set in main)
         self.angle = None               # palm angle this frame (set in main)
         self.side = 0                   # -1 palm / +1 back of the hand to the camera / 0 edge-on (set in main)
+        self.view, self.view_time = None, -10.0   # the 21 points in the camera picture (0..1, mirrored): hand window
         self.walk_anchor = None         # anti-shake: where the hand counts as being for walking
         self.prev_wrist = None
         self.prev_angle = None
@@ -699,6 +1072,7 @@ class Player:
     def __init__(self, pid, facing, accent, start_x):
         self.pid = pid
         self.start_facing = facing
+        self.walk_deadzone = WALK_DEADZONE   # anti-shake (the S window can change it)
         self.facing = facing
         self.accent = accent
         self.start_x = start_x
@@ -722,7 +1096,6 @@ class Player:
         self.walk_left = 0.0            # walking still to do (units): update() walks it smoothly ...
         self.walk_rate = 0.0            # ... at this speed (units per second): done by the next look at the hand
         self.walk_spread = 1.0 / 30     # time between two looks at the hand (seconds, smoothed)
-        self.net_x, self.net_feet, self.shown_feet = self.x, 0.0, 0.0   # (2P's computer: 1P's latest update)
         self.air_jumps = AIR_JUMPS      # double jumps left (back to AIR_JUMPS on landing)
         self.jump_hand_top = 0.0        # highest the right hand got since the last jump ...
         self.jump_hand_dipped = False   # ... and whether it came down a bit since (needed for a double jump)
@@ -1042,7 +1415,7 @@ class Game:
         self.scale = height / 480                           # size of text and the HUD
         self.ground_y = int(height * .82)                   # the floor (pixels)
         # 1 unit in pixels: the whole MAP_W x MAP_H map fits between the floor and the HUD at the top
-        self.U = min(width / MAP_W, height * 0.52 / MAP_H)
+        self.U = min(width / (MAP_W + 2 * HAND_PANEL_W), height * 0.52 / MAP_H)   # (+ the two hand windows)
         self.map_left = (width - MAP_W * self.U) / 2
         self.fig = PLAYER_H * self.U / 212.0                # the stick figure is drawn 212 "figure pixels" tall
         self.p1 = Player(1, +1, P1_ACCENT, MAP_W * .28)     # positions are in units: 0 .. MAP_W
@@ -1157,7 +1530,7 @@ class Game:
             if hs.walk_anchor is None or abs(w[0] - hs.prev_wrist[0]) > WALK_GLITCH:
                 hs.walk_anchor = w[0]                       # (a bigger jump = the camera lost track: start again here)
             # anti-shake: the anchor follows the hand only once it is more than WALK_DEADZONE away from it
-            anchor = min(max(hs.walk_anchor, w[0] - WALK_DEADZONE), w[0] + WALK_DEADZONE)
+            anchor = min(max(hs.walk_anchor, w[0] - p.walk_deadzone), w[0] + p.walk_deadzone)
             dx = (anchor - hs.walk_anchor) * sens
             hs.walk_anchor = anchor
             if dx:
@@ -1384,12 +1757,17 @@ class Game:
             followed = now - p.main_move_at < BOTH_HANDS_WINDOW and p.main_move_dir == way   # quake = down (+1)
             if followed or (right_down if way > 0 else right_up):
                 return                                      # both hands moved the same way: only the jump / duck counts
+        self.use_skill(p, skill, direction, now)
+
+    def use_skill(self, p, skill, direction, now):
+        """Fire a skill ("wave" / "shield" / "dash" / "heal" / "quake"); direction = dash way (+1 right, -1 left).
+        (The hand version calls it from the left hand, the body version from body moves.) False if it can't now."""
         if now < p.skill_ready[skill]:                      # still cooling down (doesn't block other skills)
             p.skill_action = (f"{skill.upper()} {p.skill_ready[skill] - now:.1f}s", now)
-            return
+            return False
         if skill == "heal" and p.hp >= MAX_HP:              # nothing to heal: don't waste it
             p.skill_action = ("HP FULL", now)
-            return
+            return False
         p.skill_used = now
         p.skill_ready[skill] = now + SKILL_COOLDOWN[skill]
         p.skill_action = (skill.upper() + "!", now)
@@ -1422,6 +1800,7 @@ class Game:
             p.quake_at = now + QUAKE_DELAY                  # lands in a moment: the other one can still jump
             p.quake_dmg = QUAKE_DMG
             self.float_text(p, "QUAKE!", p.accent, now)
+        return True
 
     def expire_hands(self, now):
         for p in self.players.values():
@@ -1643,11 +2022,11 @@ class Game:
         thin = max(1, int(2 * s / 1.5))
         if self.map_left > 2:                                            # map narrower than the screen: mark its ends
             for x in (self.sx(0), self.sx(MAP_W)):
-                cv2.line(frame, (x, g), (x, self.sy(MAP_H)), (90, 75, 120), max(1, int(2 * s)))
+                cv2.line(frame, (x, g), (x, self.sy(MAP_H)), THEME["edge"], max(1, int(2 * s)))
         draw_terrain(frame, self.terrain, self.sx, self.sy, U, now)       # stone, platforms, lava
         for p in (self.p1, self.p2):                                     # shadows
             cv2.ellipse(frame, (self.sx(p.x), self.sy(p.ground) + int(0.03 * U)), (int(0.38 * U), int(0.07 * U)),
-                        0, 0, 360, (18, 18, 28), -1)
+                        0, 0, 360, THEME["shadow"], -1)
         for p in (self.p1, self.p2):                                     # ground quake: warning, then shock
             X, gy = self.sx(p.x), self.sy(p.ground)
             if p.quake_at > now:
@@ -1697,7 +2076,7 @@ class Game:
                             tuple(int(c * (0.25 + 0.15 * (3 - k))) for c in col), max(2, int(5 * fs)))
             cv2.ellipse(frame, (cx, cy), (ax, ay), 0, a0, a1, col, max(3, int(9 * fs)))
             cv2.ellipse(frame, (cx, cy), (ax, ay), 0, a0, a1, (255, 255, 255), max(1, int(3 * fs)))
-        for p in (self.p1, self.p2):                                     # the players' hands
+        for p in ((self.p1, self.p2) if VIEW["info"] else ()):          # the players' hands (only after H)
             for role, slot in p.hands.items():
                 pts = tuple(slot.trail)
                 for a, b2 in zip(pts, pts[1:]):
@@ -1723,6 +2102,7 @@ class Game:
                         cv2.putText(frame, shown[0], (lx - int(30 * s), ly + int(52 * s)),
                                     cv2.FONT_HERSHEY_SIMPLEX, .6 * s,
                                     (255, 255, 255) if not shown[0].endswith("s") else (160, 160, 175), max(1, int(2 * s)))
+        self.draw_hand_panels(frame, now)
         for f in self.floaters:                                          # floating words (stored in units)
             age = now - f["t"]
             size = .6 * s
@@ -1731,6 +2111,47 @@ class Game:
             cv2.putText(frame, f["text"], (self.sx(f["x"]) - tw // 2, int(self.sy(f["y"]) - age * 40 * s)),
                         cv2.FONT_HERSHEY_SIMPLEX, size, f["color"], th)
         self.draw_hud(frame, now)
+
+    viewer_pid = None       # whose hands the hand windows show: one player (two computers: you) or None = both
+
+    def draw_hand_panels(self, frame, now):
+        """The hand windows, HAND_PANEL_W units wide: LEFT hands in the window left of the map, RIGHT hands in the
+        one right of it, like a mirror. One player (viewer_pid) fills each window; with both players the top half
+        is 1P, the bottom half 2P. Each hand is drawn big in the player's colour, so the knuckles are easy to see
+        (open, fist, flipped over); grey when the camera just lost it."""
+        U = self.U
+        pw, top, bottom = int(HAND_PANEL_W * U), self.sy(MAP_H), self.sy(0)
+        who = [self.players[self.viewer_pid]] if self.viewer_pid in self.players else [self.p1, self.p2]
+        border = who[0].accent if len(who) == 1 else (150, 140, 170)
+        for role, x0 in (("skill", int(self.map_left) - int(HAND_PANEL_W * U)), ("main", int(self.map_left + MAP_W * U))):
+            x0 = max(0, x0)
+            x1 = min(frame.shape[1], x0 + pw)
+            if x1 - x0 < 10:
+                continue
+            box = frame[top:bottom, x0:x1]
+            box[:] = (box * 0.35 + np.array(THEME["panel"]) * 0.65).astype(box.dtype)   # dark see-through window
+            cv2.rectangle(frame, (x0, top), (x1 - 1, bottom - 1), border, max(1, int(U / 70)))
+            cell = (bottom - top) / len(who)
+            for i, p in enumerate(who):
+                y0, y1 = int(top + i * cell), int(top + (i + 1) * cell)
+                if i:
+                    cv2.line(frame, (x0 + int(0.15 * U), y0), (x1 - int(0.15 * U), y0), (70, 60, 85), 1)
+                slot = p.hands[role]
+                age = now - slot.view_time
+                if slot.view is None or age > 1.0:
+                    continue
+                c = (120, 120, 120) if age > 0.15 else p.accent
+                hx = [vx * 4 / 3 for vx, vy in slot.view]                # (the camera picture is 4:3)
+                hy = [vy for vx, vy in slot.view]
+                size = max(1e-3, math.hypot(hx[9] - hx[0], hy[9] - hy[0]))   # wrist -> middle knuckle
+                k = min(x1 - x0, y1 - y0) * 0.8 / (2.3 * size)            # same size open or closed
+                cx, cy = (min(hx) + max(hx)) / 2, (min(hy) + max(hy)) / 2
+                mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+                pts = [(int(mx + (vx - cx) * k), int(my + (vy - cy) * k)) for vx, vy in zip(hx, hy)]
+                for a2, b2 in HAND_CONNECTIONS:
+                    cv2.line(frame, pts[a2], pts[b2], c, max(2, int(U / 45)))
+                for pt in pts:
+                    cv2.circle(frame, pt, max(2, int(U / 30)), (255, 255, 255) if c != (120, 120, 120) else c, -1)   # knuckles
 
     def draw_hud(self, frame, now=None):
         s, w, h = self.scale, self.w, self.h
@@ -1769,16 +2190,17 @@ class Game:
                                 (30, 25, 40) if wait == 0 else (230, 230, 240), max(1, int(s)))
         (tw, _), _ = cv2.getTextSize("VS", font, .9 * s, max(2, int(2 * s)))
         cv2.putText(frame, "VS", (w // 2 - tw // 2, top + bar_h), font, .9 * s, (230, 220, 245), max(2, int(2 * s)))
-        mname = f"MAP {self.map_id + 1}: {MAPS[self.map_id]['en']}"
-        (tw, _), _ = cv2.getTextSize(mname, font, .4 * s, max(1, int(s)))
-        cv2.putText(frame, mname, (w // 2 - tw // 2, top + bar_h + int(20 * s)), font, .4 * s, (190, 180, 215), max(1, int(s)))
+        if VIEW["info"]:                                                 # (clean screen unless H)
+            mname = f"MAP {self.map_id + 1}: {MAPS[self.map_id]['en']}"
+            (tw, _), _ = cv2.getTextSize(mname, font, .4 * s, max(1, int(s)))
+            cv2.putText(frame, mname, (w // 2 - tw // 2, top + bar_h + int(20 * s)), font, .4 * s, (190, 180, 215), max(1, int(s)))
         hints = [
             "RIGHT hand: L/R = walk  |  flip over = turn  |  palm UP = jump (again in air = double)  |  FIST DOWN = duck  |  flick = slash",
             "JUMP + flick = JUMP SLASH (ducking can't dodge)   |   DUCK + flick = LOW SLASH (only jumping dodges)",
             "LEFT hand:  open PUSH = WAVE  |  FIST UP = SHIELD  |  FIST SWIPE = DASH  |  open UP = HEAL  |  FIST DOWN = QUAKE",
         ]
         y = int(88 * s)
-        for line in hints:
+        for line in (hints if VIEW["info"] else []):                      # (the moves: Esc shows them all)
             (tw, _), _ = cv2.getTextSize(line, font, .45 * s, max(1, int(s)))
             cv2.putText(frame, line, (w // 2 - tw // 2, y), font, .45 * s, (170, 205, 230), max(1, int(s)))
             y += int(19 * s)
@@ -1793,353 +2215,6 @@ class Game:
             (tw2, _), _ = cv2.getTextSize(sub, font, .7 * s, max(1, int(2 * s)))
             cv2.putText(frame, sub, (w // 2 - tw2 // 2, h // 2 + int(40 * s)), font, .7 * s, (230, 230, 240), max(1, int(2 * s)))
 
-
-
-# =============================== networking ===============================
-PORT = 50555                # change on both computers if this port is taken
-SEND_RATE = 30              # game updates per second, 1P -> 2P
-NET_SMOOTH = 20.0           # 2P's screen glides toward each update this fast (per second) instead of jumping
-NET_SNAP = 2.5              # ... but a bigger jump than this (units: restart, new map) is shown at once
-
-
-def say(zh, en):
-    """Print to the black window (falls back to English if it can't show Chinese)."""
-    try:
-        print(zh)
-    except UnicodeEncodeError:
-        print(en)
-
-
-def lan_ip():
-    """This computer's address on the Wi-Fi (what 2P has to type in)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))           # no data is sent; just asks which network card would be used
-        return s.getsockname()[0]
-    except OSError:
-        try:
-            return socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return "127.0.0.1"
-    finally:
-        s.close()
-
-
-class Link:
-    """One TCP connection; JSON lines are sent and received in background threads,
-    so a slow network never freezes the game."""
-
-    def __init__(self, keep_out):
-        self.lock = threading.Lock()
-        self.inbox = deque(maxlen=400)
-        self.outbox = deque(maxlen=keep_out)
-        self.wake = threading.Event()
-        self.sock = None
-        self.peer = ""
-        self.running = True
-        threading.Thread(target=self._send_loop, daemon=True).start()
-
-    @property
-    def connected(self):
-        return self.sock is not None
-
-    def _attach(self, sock, peer):
-        sock.settimeout(None)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        with self.lock:
-            old, self.sock, self.peer = self.sock, sock, peer
-            self.outbox.clear()
-        if old is not None:
-            try:
-                old.close()
-            except OSError:
-                pass
-        threading.Thread(target=self._read_loop, args=(sock,), daemon=True).start()
-
-    def _drop(self, sock):
-        with self.lock:
-            if self.sock is sock:
-                self.sock = None
-        try:
-            sock.close()
-        except OSError:
-            pass
-
-    def _read_loop(self, sock):
-        buf = b""
-        try:
-            while self.running:
-                data = sock.recv(65536)
-                if not data:
-                    break
-                buf += data
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    if not line.strip():
-                        continue
-                    try:
-                        msg = json.loads(line)
-                    except ValueError:
-                        continue
-                    with self.lock:
-                        self.inbox.append((msg, time.monotonic()))
-        except OSError:
-            pass
-        self._drop(sock)
-
-    def _send_loop(self):
-        while self.running:
-            self.wake.wait(0.2)
-            self.wake.clear()
-            while True:
-                with self.lock:
-                    if not self.outbox or self.sock is None:
-                        break
-                    data, sock = self.outbox.popleft(), self.sock
-                try:
-                    sock.sendall(data)
-                except OSError:
-                    self._drop(sock)
-                    break
-
-    def send(self, obj):
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
-        with self.lock:
-            if self.sock is None:
-                return
-            self.outbox.append(data)
-        self.wake.set()
-
-    def receive(self):
-        """[(message, time it arrived)] since the last call."""
-        with self.lock:
-            items = list(self.inbox)
-            self.inbox.clear()
-        return items
-
-    def close(self):
-        self.running = False
-        with self.lock:
-            sock, self.sock = self.sock, None
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        self.wake.set()
-
-
-class HostLink(Link):
-    """1P: waits for 2P to connect (and again after 2P drops out)."""
-
-    def __init__(self, port):
-        super().__init__(keep_out=3)            # only the newest game states matter
-        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind(("", port))
-        self.server.listen(1)
-        self.server.settimeout(0.5)
-        threading.Thread(target=self._accept_loop, daemon=True).start()
-
-    def _accept_loop(self):
-        while self.running:
-            try:
-                sock, addr = self.server.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            self._attach(sock, addr[0])
-
-    def close(self):
-        super().close()
-        try:
-            self.server.close()
-        except OSError:
-            pass
-
-
-class ClientLink(Link):
-    """2P: keeps trying to reach 1P (and reconnects if the Wi-Fi drops)."""
-
-    def __init__(self, host, port):
-        super().__init__(keep_out=90)           # every hand frame matters (moves are read over time)
-        self.host, self.port = host, port
-        threading.Thread(target=self._connect_loop, daemon=True).start()
-
-    def _connect_loop(self):
-        while self.running:
-            if self.sock is None:
-                try:
-                    sock = socket.create_connection((self.host, self.port), timeout=2.0)
-                except OSError:
-                    time.sleep(1.0)
-                    continue
-                self._attach(sock, self.host)
-            time.sleep(0.3)
-
-
-class ClockSync:
-    """Turns 2P's clock into 1P's clock. The fastest message so far shows the real difference
-    (slower ones were just delayed on the Wi-Fi), so moves keep their real timing."""
-
-    def __init__(self):
-        self.samples = deque(maxlen=150)
-        self.last = 0.0
-
-    def to_local(self, sent, arrived):
-        self.samples.append(arrived - sent)
-        t = sent + min(self.samples)
-        t = max(t, self.last + 1e-4)
-        t = min(t, arrived)
-        self.last = t
-        return t
-
-
-def track_local_hands(result, me, now, width, height):
-    """Find this computer's player's hands in the camera result and update their slots.
-    Returns (hands {role: (x, y)}, shapes {role: (open, fist)}, ignored hands)."""
-    assigned = assign_hands(result, {1: me}, now)
-    hands, shapes = {}, {}
-    for role in ("skill", "main"):
-        hit = assigned.get((1, role))
-        if hit is None:
-            continue
-        x, y, lm = hit
-        slot = me.hands[role]
-        slot.points = [(int((1.0 - pt.x) * width), int(pt.y * height)) for pt in lm]
-        slot.trail.append((int(x * width), int(y * height)))
-        is_open = hand_is_open(lm)
-        is_fist = not is_open and hand_is_fist(lm)
-        if is_open:
-            slot.open_seen = now
-        elif is_fist:
-            slot.fist_seen = now
-        slot.wrist = (1.0 - lm[0].x, lm[0].y)
-        slot.angle = hand_angle(lm)
-        slot.side = hand_side(lm)
-        slot.seen_pos = (x, y)
-        slot.seen_time = now
-        hands[role] = (x, y)
-        shapes[role] = (is_open, is_fist)
-    return hands, shapes, assigned["ignored"]
-
-
-def make_input(me, hands, shapes, now, sens):
-    """2P -> 1P: what 2P's hands did in this camera frame."""
-    msg = {"t": round(now, 4), "sens": sens}
-    hs = me.hands["main"]
-    if "main" in hands and hs.wrist is not None and hs.angle is not None:
-        is_open, is_fist = shapes.get("main", (False, False))
-        msg["main"] = {"x": round(hands["main"][0], 4), "y": round(hands["main"][1], 4),
-                       "wx": round(hs.wrist[0], 4), "wy": round(hs.wrist[1], 4), "ang": round(hs.angle, 2),
-                       "side": hs.side,
-                       "open": is_open, "fist": is_fist, "age": round(min(now - hs.track_start, 99.0), 3)}
-    ss = me.hands["skill"]
-    if "skill" in hands and ss.wrist is not None:            # the left hand (skills)
-        is_open, is_fist = shapes.get("skill", (False, False))
-        msg["skill"] = {"x": round(hands["skill"][0], 4), "y": round(hands["skill"][1], 4),
-                        "wx": round(ss.wrist[0], 4), "wy": round(ss.wrist[1], 4),
-                        "open": is_open, "fist": is_fist, "age": round(min(now - ss.track_start, 99.0), 3)}
-    return msg
-
-
-def apply_remote_input(game, p, msg, t):
-    """1P's computer: feed 2P's hand frame into the game, as if it came from a camera here at time t."""
-    hands = {}
-    hs = p.hands["main"]
-    m = msg.get("main")
-    if m:
-        hs.wrist = (m["wx"], m["wy"])
-        hs.angle = m["ang"]
-        hs.side = m.get("side", 0)
-        if m.get("open"):
-            hs.open_seen = t
-        elif m.get("fist"):
-            hs.fist_seen = t
-        hs.track_start = t - m.get("age", 99.0)
-        hands["main"] = (m["x"], m["y"])
-    s = msg.get("skill")
-    if s:
-        ss = p.hands["skill"]
-        if "wx" in s:
-            ss.wrist = (s["wx"], s["wy"])
-            if s.get("open"):
-                ss.open_seen = t
-            elif s.get("fist"):
-                ss.fist_seen = t
-            ss.track_start = t - s.get("age", 99.0)
-        hands["skill"] = (s["x"], s["y"])
-    game.handle_player(p, hands, t, msg.get("sens", 1.0))
-
-
-def game_state(game, now):
-    """1P -> 2P: everything 2P's screen needs (positions in units, times as ages)."""
-    players = []
-    for p in (game.p1, game.p2):
-        players.append({
-            "x": round(p.x, 4), "hp": p.hp, "jo": round(p.jump_offset, 4), "air": not p.on_ground,
-            "gr": round(p.ground, 4), "f": p.facing,
-            "ca": round(p.crouch_amt, 3), "cr": p.crouching, "ak": p.attack_kind,
-            "aa": round(min(now - p.attack_started, 99.0), 3), "fl": round(max(0.0, p.flash_until - now), 3),
-            "act": p.action[0], "acta": round(min(now - p.action[1], 99.0), 3),
-            "sk": p.skill_action[0], "ska": round(min(now - p.skill_action[1], 99.0), 3),
-            "cd": [round(max(0.0, p.skill_ready[k] - now), 2) for k in SKILLS],
-            "sh": round(max(0.0, p.shield_until - now), 3), "da": round(max(0.0, p.dash_until - now), 3),
-            "dd": p.dash_dir, "qa": round(max(0.0, p.quake_at - now), 3) if p.quake_at > 0 else 0.0,
-            "qf": round(min(now - p.quake_fx, 99.0), 3), "hf": round(min(now - p.heal_fx, 99.0), 3)})
-    return {"state": players, "win": game.winner.pid if game.winner is not None else 0, "map": game.map_id,
-            "wv": [{"x": round(wv["x"], 4), "d": wv["dir"], "o": wv["owner"], "h": wv.get("h", 0.0),
-                    "air": wv.get("air", False), "lv": wv.get("level", 0.0)} for wv in game.waves],
-            "fx": [{"s": f["text"], "x": round(f["x"], 4), "y": round(f["y"], 4),
-                    "a": round(now - f["t"], 3), "c": list(f["color"])} for f in game.floaters]}
-
-
-def smooth_players(game, dt):
-    """2P's computer: glide the fighters toward where 1P's computer has them. 1P sends 30 updates a second and
-    the network delivers them unevenly; gliding draws smooth movement between them."""
-    k = min(1.0, dt * NET_SMOOTH)
-    for p in (game.p1, game.p2):
-        p.x += (p.net_x - p.x) * k
-        p.shown_feet += (p.net_feet - p.shown_feet) * k
-        p.jump_offset = max(0.0, p.shown_feet - p.ground)
-
-
-def apply_state(game, st, now):
-    """2P's computer: show the game exactly as 1P's computer has it."""
-    if st.get("map", 0) != game.map_id:                         # 1P picked another map
-        game.set_map(st.get("map", 0))
-    for p, d in zip((game.p1, game.p2), st["state"]):
-        feet = d.get("gr", 0.0) + d["jo"]               # (units: the same on every screen size)
-        if abs(d["x"] - p.net_x) > NET_SNAP or abs(feet - p.net_feet) > NET_SNAP:
-            p.x, p.shown_feet = d["x"], feet            # restart / new map: there at once
-        p.net_x, p.net_feet = d["x"], feet              # where 1P's computer has them; smooth_players() glides there
-        p.hp = d["hp"]
-        p.ground = d.get("gr", 0.0)
-        p.jump_offset = max(0.0, p.shown_feet - p.ground)
-        p.facing = d.get("f", p.facing)
-        p.jump_vy = 1.0 if d["air"] else 0.0          # (only used to know "in the air" when drawing)
-        p.crouch_amt = d["ca"]
-        p.crouching = d["cr"]
-        p.attack_kind = d["ak"]
-        p.attack_started = now - d["aa"]
-        p.flash_until = now + d["fl"]
-        p.action = (d["act"], now - d["acta"])
-        p.skill_action = (d.get("sk", ""), now - d.get("ska", 99.0))
-        for k, wait in zip(SKILLS, d.get("cd", [0] * len(SKILLS))):
-            p.skill_ready[k] = now + wait
-        p.quake_at = now + d["qa"] if d.get("qa", 0.0) > 0 else -10.0
-        p.quake_fx = now - d.get("qf", 99.0)
-        p.heal_fx = now - d.get("hf", 99.0)
-        p.shield_until = now + d.get("sh", 0.0) if d.get("sh", 0.0) > 0 else -10.0
-        p.dash_until = now + d.get("da", 0.0) if d.get("da", 0.0) > 0 else -10.0
-        p.dash_dir = d.get("dd", 1)
-    game.winner = game.players.get(st["win"])
-    game.waves = [{"x": wv["x"], "dir": wv["d"], "owner": wv["o"], "born": now, "passed": True,
-                   "h": wv.get("h", 0.0), "air": wv.get("air", False), "level": wv.get("lv", 0.0)}
-                  for wv in st.get("wv", [])]
-    game.floaters = [{"text": f["s"], "x": f["x"], "y": f["y"],
-                      "t": now - f["a"], "color": tuple(f["c"])} for f in st["fx"]]
 
 
 # =========================== how-to-play screen (Esc) ===========================
@@ -2166,12 +2241,12 @@ def _help_texts(pid, zh):
             who = "1P = 站左邊的人（黃色）      2P = 站右邊的人（藍色）"
             fwd = "1P 手往右 = 前進；2P 手往左 = 前進（往對手的方向就是前進）"
         return {
-            "title": "怎麼玩", "keys": "ESC 關閉說明      M 換地圖      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
+            "title": "怎麼玩", "keys": "ESC 關閉說明   H 顯示手和資訊   S 設定   T 換畫風   M 換地圖   R 重新開始   Q 離開", "who": who,
             "cards": [
                 ("前進 / 後退 / 轉身", "walk", "右手左右移動就會走路。" + fwd + "。右手翻過來（手背朝鏡頭）= 轉身，翻回來 = 轉回來"),
                 ("跳 / 連跳", "jump", "張開手往上揮，跳 1 格。空中手稍微放下再往上揮＝連跳。石頭、平台是實心的，從下面跳不過去。"),
                 ("蹲下閃避", "duck", "握拳往下壓，身體變 0.5 格高，閃過普通揮劍、空中劍氣，也能鑽到低的平台下。手抬回來就站起來。"),
-                ("揮劍", "slash", "手腕在原地快速轉一下。傷害 8。"),
+                ("揮劍", "slash", "手腕在原地快速轉一下，砍得到前方 1 格內的對手。傷害 8。"),
                 ("跳劈", "jumpslash", "跳的同時甩手腕，或在空中甩。蹲下閃不掉！傷害 12。"),
                 ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著甩。只有跳起來閃得掉。傷害 8。"),
                 ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
@@ -2191,12 +2266,12 @@ def _help_texts(pid, zh):
     else:
         who, fwd = "1P = person on the left (yellow)    2P = person on the right (blue)", "Toward the enemy = forward."
     return {
-        "title": "HOW TO PLAY", "keys": "ESC close    M change map    R restart    S tracking settings    Q quit", "who": who,
+        "title": "HOW TO PLAY", "keys": "ESC close   H show hands   S settings   T art style   M map   R restart   Q quit", "who": who,
         "cards": [
             ("WALK / TURN", "walk", "Move the right hand left / right to walk. " + fwd + ". Flip the right hand over = turn around."),
             ("JUMP / DOUBLE", "jump", "Open hand UP: jump 1 unit. In the air: hand down a bit, then UP again = double jump. Stone and platforms are solid."),
             ("DUCK", "duck", "Fist, push it DOWN: the body is 0.5 tall. Dodges a normal slash and air waves, fits under low things."),
-            ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
+            ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. Reaches 1 unit in front of you, 8 damage."),
             ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
             ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
             ("RESET HAND", "reset", "Open hand moving down / fist moving up do nothing: move your hand back."),
@@ -2440,273 +2515,38 @@ def load_custom_background(width, height):
     return None
 
 
-LAST_IP_FILE = Path(tempfile.gettempdir()) / "hand_fighter_last_ip.txt"
-_menu_cache = {}
-
-
-def mode_from_command_line():
-    """('host', None) / ('join', ip) if given when starting the game, else None (then the menu asks)."""
-    args = [a for a in sys.argv[1:] if a.strip()]
-    if args and args[0].lower() in ("host", "1"):
-        return "host", None
-    if args and args[0].lower() in ("join", "2") and len(args) > 1:
-        return "join", args[1]
-    return None
-
-
-def menu_frame(background, lines):
-    """A dark screen with centred lines [(chinese, english, size, (b, g, r))]; Chinese when a font is found."""
-    h, w = background.shape[:2]
-    key = (w, h, tuple(lines))
-    if key in _menu_cache:
-        return _menu_cache[key].copy()
-    frame = (background * 0.3).astype(np.uint8)
-    u = min(w / 1920, h / 1080)
-    try:
-        from PIL import Image, ImageDraw
-        img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        d = ImageDraw.Draw(img)
-        y = 0.16 * h
-        for zh, en, size, col in lines:
-            font, has_zh = _help_font(int(size * u))
-            text = zh if has_zh else en
-            if text:
-                d.text(((w - d.textlength(text, font=font)) / 2, y), text, font=font, fill=tuple(col[::-1]))
-            y += size * u * 1.7
-        frame = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-    except Exception:                                   # no Pillow: English with OpenCV's font
-        y = int(0.16 * h)
-        for _, en, size, col in lines:
-            th = max(1, int(size * u / 14))
-            (tw, _), _ = cv2.getTextSize(en, cv2.FONT_HERSHEY_SIMPLEX, size * u / 30, th)
-            cv2.putText(frame, en, (w // 2 - tw // 2, y + int(size * u)), cv2.FONT_HERSHEY_SIMPLEX, size * u / 30, col, th)
-            y += int(size * u * 1.7)
-    if len(_menu_cache) > 40:
-        _menu_cache.clear()
-    _menu_cache[key] = frame
-    return frame.copy()
-
-
-def window_closed():
-    try:
-        return cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
-    except cv2.error:
-        return True
-
-
-def start_menu(background):
-    """Pick 1P or 2P in the game window; 2P types 1P's IP here. Returns ('host', None), ('join', ip) or None."""
-    try:
-        last_ip = LAST_IP_FILE.read_text().strip()
-    except OSError:
-        last_ip = ""
-    yellow, blue, white, grey = (65, 220, 255), (255, 170, 60), (245, 245, 255), (175, 170, 195)
-    typed = None                                        # None = choosing 1 / 2, text = typing the IP
-    while True:
-        if typed is None:
-            frame = menu_frame(background, (
-                ("手勢格鬥 連線對戰", "HAND FIGHTER ONLINE", 72, white),
-                ("按 1：開房間（我是 1P，黃色）", "Press 1: open a room (I am 1P, yellow)", 44, yellow),
-                ("按 2：加入房間（我是 2P，藍色）", "Press 2: join a room (I am 2P, blue)", 44, blue),
-                ("", "", 20, grey),
-                ("1P 先開。兩台電腦要連同一個 Wi-Fi 或手機熱點。", "1P starts first. Both computers on the same Wi-Fi / phone hotspot.", 28, grey),
-                ("按 Q 離開", "Press Q to quit", 28, grey),
-            ))
-        else:
-            blink = "_" if int(time.monotonic() * 2) % 2 == 0 else " "
-            frame = menu_frame(background, (
-                ("加入房間（我是 2P）", "JOIN A ROOM (I am 2P)", 64, blue),
-                ("輸入 1P 畫面上顯示的 IP：", "Type the IP shown on 1P's screen:", 36, white),
-                (typed + blink, typed + blink, 72, (120, 255, 200)),
-                ("", "", 16, grey),
-                ("數字和點直接打，Backspace 刪除，Enter 連線，Esc 回上一頁", "digits and dots, Backspace = delete, Enter = connect, Esc = back", 28, grey),
-                ("（上次輸入的 IP 已經幫你填好）" if last_ip and typed == last_ip else "",
-                 "(last time's IP is already filled in)" if last_ip and typed == last_ip else "", 26, grey),
-            ))
-        cv2.imshow(WINDOW, frame)
-        key = cv2.waitKey(30) & 0xFF
-        if window_closed():
-            return None
-        if typed is None:
-            if key == ord("1"):
-                return "host", None
-            if key == ord("2"):
-                typed = last_ip
-            elif key in (ord("q"), ord("Q"), 27):
-                return None
-        else:
-            if (ord("0") <= key <= ord("9") or key == ord(".")) and len(typed) < 40:
-                typed += chr(key)
-            elif key == 8:                              # Backspace
-                typed = typed[:-1]
-            elif key in (13, 10) and typed:             # Enter
-                try:
-                    LAST_IP_FILE.write_text(typed)
-                except OSError:
-                    pass
-                return "join", typed
-            elif key == 27:                             # Esc: back
-                typed = None
-
-
-def show_message(background, lines):
-    """A message in the game window until a key is pressed (used for errors before the game starts)."""
-    frame = menu_frame(background, lines + (("", "", 20, (0, 0, 0)), ("按任意鍵關閉", "press any key to close", 28, (175, 170, 195))))
-    while True:
-        cv2.imshow(WINDOW, frame)
-        if (cv2.waitKey(50) & 0xFF) != 255 or window_closed():
-            return
-
-
 def main() -> None:
     try:
         width = ctypes.windll.user32.GetSystemMetrics(0)
         height = ctypes.windll.user32.GetSystemMetrics(1)
     except (AttributeError, OSError):
         width, height = 1280, 720
-    background = make_background(width, height)
-    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-    cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-    choice = mode_from_command_line() or start_menu(background)     # 1P or 2P, picked in the game window
-    if choice is None:
-        cv2.destroyAllWindows()
-        return
-    mode, host_ip = choice
-    hosting = mode == "host"
-    map_id = 0
-    if hosting:                                                     # 1P picks the map (2P gets it from 1P)
-        map_id = choose_map(background, 0)
-        if map_id is None:
-            cv2.destroyAllWindows()
-            return
-    game = Game(width, height, map_id)
+    game = Game(width, height)
     scale = game.scale
-    me = game.p1 if hosting else game.p2
+    background = make_background(width, height)
     frame = np.empty_like(background)
-
-    if hosting:
-        my_ip = lan_ip()
-        try:
-            link = HostLink(PORT)
-        except OSError:
-            show_message(background, (
-                ("開不了房間", "Can't open the room", 64, (80, 80, 255)),
-                (f"port {PORT} 被佔用了：遊戲是不是已經開著了？", f"port {PORT} is in use: is the game already running?", 34, (245, 245, 255)),
-                ("關掉再開一次，或把檔案裡的 PORT 改成別的數字（兩台都要改）", "Close it and try again, or change PORT in the file (on both computers)", 30, (175, 170, 195)),
-            ))
-            cv2.destroyAllWindows()
-            return
-        say(f"房間開好了。叫 2P 輸入這個 IP: {my_ip}   (Windows 防火牆跳出來要按允許)",
-            f"Room open. 2P types this IP: {my_ip}   (allow Python if Windows Firewall asks)")
-    else:
-        my_ip = ""
-        link = ClientLink(host_ip, PORT)
-        say(f"連線到 {host_ip} ...", f"Connecting to {host_ip} ...")
-    clock = ClockSync()
-    was_connected = False
-    last_sent = 0.0
-    last_state = 0.0
 
     model_path = ensure_model()
     result_lock = threading.Lock()
-    latest = {"result": None, "time": 0.0, "count": 0}
+    part_results = {}       # strip index -> (result, time it arrived)
+    part_counts = {}        # strip index -> how many results arrived
 
-    def on_result(result, _image, _timestamp):
-        with result_lock:
-            latest["result"], latest["time"] = result, time.monotonic()
-            latest["count"] += 1
+    def make_callback(index):
+        def on_result(result, _image, _timestamp):
+            with result_lock:
+                part_results[index] = (result, time.monotonic())
+                part_counts[index] = part_counts.get(index, 0) + 1
+        return on_result
 
     vision = mp.tasks.vision
-    settings = {"detection": 0.40, "presence": 0.35, "tracking": 0.35, "resolution": 640, "sensitivity": 1.0}
-    settings_visible = False
-    active_slider = None
-    settings_dirty = False
-    tracker_settings_dirty = False
-
-    def slider_layout():
-        ui_scale = max(0.8, min(1.15, scale))
-        panel_width, panel_height = int(395 * ui_scale), int(220 * ui_scale)
-        panel_x = width - panel_width - int(20 * ui_scale)
-        panel_y = int(105 * ui_scale)
-        bar_x, bar_width = panel_x + int(145 * ui_scale), int(225 * ui_scale)
-        rows = {
-            name: (bar_x, bar_x + bar_width, panel_y + int((54 + index * 38) * ui_scale))
-            for index, name in enumerate(("detection", "presence", "tracking", "resolution", "sensitivity"))
-        }
-        return panel_x, panel_y, panel_width, panel_height, rows, ui_scale
-
-    def change_slider(name, mouse_x):
-        _, _, _, _, rows, _ = slider_layout()
-        left, right, _ = rows[name]
-        ratio = max(0.0, min(1.0, (mouse_x - left) / max(1, right - left)))
-        if name == "resolution":
-            settings[name] = RESOLUTION_STEPS[round(ratio * (len(RESOLUTION_STEPS) - 1))]
-        elif name == "sensitivity":
-            settings[name] = round(ratio * 2.0, 2)
-        else:
-            settings[name] = round(0.30 + ratio * 0.60, 2)
-
-    def on_mouse(event, x, y, flags, _parameter):
-        nonlocal active_slider, settings_dirty, tracker_settings_dirty
-        if not settings_visible:
-            return
-        _, _, _, _, rows, ui_scale = slider_layout()
-        if event == cv2.EVENT_LBUTTONDOWN:
-            for name, (left, right, row_y) in rows.items():
-                if left - 12 <= x <= right + 12 and abs(y - row_y) <= int(13 * ui_scale):
-                    active_slider = name
-                    change_slider(name, x)
-                    break
-        elif event == cv2.EVENT_MOUSEMOVE and active_slider is not None and flags & cv2.EVENT_FLAG_LBUTTON:
-            change_slider(active_slider, x)
-        elif event == cv2.EVENT_LBUTTONUP and active_slider is not None:
-            tracker_settings_dirty = active_slider != "sensitivity"
-            change_slider(active_slider, x)
-            active_slider = None
-            settings_dirty = True
-
-    def draw_settings(frame):
-        if not settings_visible:
-            return
-        panel_x, panel_y, panel_width, panel_height, rows, ui_scale = slider_layout()
-        roi = frame[panel_y:panel_y + panel_height, panel_x:panel_x + panel_width]
-        if roi.size:
-            overlay = roi.copy()
-            overlay[:] = (28, 24, 52)
-            cv2.addWeighted(overlay, 0.86, roi, 0.14, 0, roi)
-        cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_width, panel_y + panel_height), (130, 105, 230), max(2, int(3 * ui_scale)))
-        cv2.putText(frame, "TRACKING SETTINGS - RELEASE TO APPLY", (panel_x + int(14 * ui_scale), panel_y + int(30 * ui_scale)), cv2.FONT_HERSHEY_SIMPLEX, .52 * ui_scale, (245, 245, 255), max(1, int(2 * ui_scale)))
-        labels = {
-            "detection": f"DETECTION  {settings['detection']:.2f}",
-            "presence": f"PRESENCE   {settings['presence']:.2f}",
-            "tracking": f"TRACKING   {settings['tracking']:.2f}",
-            "resolution": f"RESOLUTION {settings['resolution']}x{settings['resolution'] * 3 // 4}",
-            "sensitivity": f"MOVE SENS  {settings['sensitivity']:.2f}x",
-        }
-        for name, (left, right, row_y) in rows.items():
-            cv2.putText(frame, labels[name], (panel_x + int(14 * ui_scale), row_y + int(6 * ui_scale)), cv2.FONT_HERSHEY_PLAIN, .85 * ui_scale, (235, 235, 255), max(1, int(ui_scale)))
-            cv2.line(frame, (left, row_y), (right, row_y), (95, 90, 125), max(5, int(8 * ui_scale)))
-            if name == "resolution":
-                ratio = RESOLUTION_STEPS.index(settings[name]) / (len(RESOLUTION_STEPS) - 1)
-            elif name == "sensitivity":
-                ratio = settings[name] / 2.0
-            else:
-                ratio = (settings[name] - 0.30) / 0.60
-            knob_x = int(left + ratio * (right - left))
-            cv2.line(frame, (left, row_y), (knob_x, row_y), (130, 105, 230), max(5, int(8 * ui_scale)))
-            knob = max(5, int(8 * ui_scale))
-            cv2.rectangle(frame, (knob_x - knob, row_y - knob), (knob_x + knob, row_y + knob), (255, 245, 190), -1)
-
-    def put(text, y, color, size=.5, center=False):
-        th = max(1, int(scale * (2 if size >= .7 else 1)))
-        (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, size * scale, th)
-        x = width // 2 - tw // 2 if center else int(30 * scale)
-        cv2.putText(frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, size * scale, color, th)
+    # Four hands from two people farther away: use the full camera picture, easier detection.
+    settings = load_settings()                          # (S in the game: the settings window; saved to a file)
+    set_theme(settings["theme"])                        # the art style (T in the game)
+    panel = SettingsPanel(settings, width, height, scale)
 
     load_hand_label()
     reader = CameraReader(CAMERA_THREAD)                # opens the camera (in its own thread with CAMERA_THREAD)
     if not reader.wait_open():
-        link.close()
         reader.stop()
         raise RuntimeError("Could not open the camera.")
     last_frame_no = 0
@@ -2714,7 +2554,7 @@ def main() -> None:
 
     ignored_hands = []
     result = None
-    last_count = 0
+    last_counts = {}
     last_process = 0.0
     tracker_fps = 0.0
     brightness = 128.0
@@ -2722,27 +2562,38 @@ def main() -> None:
     help_open = False
     opened_at = time.monotonic()
     hidden_for = 0.0
-    build_help(width, height, me.pid)                   # make the help screen now, so Esc opens it at once
+    theme_shown_at = time.monotonic() + 1.5            # (the art style's name is shown at the start too)
+    build_help(width, height, 0)                        # make the help screen now, so Esc opens it at once
 
     try:
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-        cv2.setMouseCallback(WINDOW, on_mouse)
+        cv2.setMouseCallback(WINDOW, panel.mouse)
+        chosen = choose_map(background, 0)                      # pick a map first (1-4)
+        if chosen is None:
+            return
+        game.set_map(chosen)
         while True:
             resolution = settings["resolution"]
             inference_size = (resolution, resolution * 3 // 4)
-            options = vision.HandLandmarkerOptions(
-                base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
-                running_mode=vision.RunningMode.LIVE_STREAM,
-                result_callback=on_result,
-                num_hands=2,                                    # one player per camera
-                min_hand_detection_confidence=settings["detection"],
-                min_hand_presence_confidence=settings["presence"],
-                min_tracking_confidence=settings["tracking"],
-            )
-            landmarker = vision.HandLandmarker.create_from_options(options)
+            if SPLIT_VIEW and not SOLO["on"]:            # left / right half of the picture, overlapping
+                half = SPLIT_OVERLAP / 2
+                strips = [(0.0, 0.5 + half, 3), (0.5 - half, 1.0, 3)]
+            else:
+                strips = [(0.0, 1.0, 2 if SOLO["on"] else 4)]
+            landmarkers = []
+            for index, (x0, x1, max_hands) in enumerate(strips):
+                options = vision.HandLandmarkerOptions(
+                    base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
+                    running_mode=vision.RunningMode.LIVE_STREAM,
+                    result_callback=make_callback(index),
+                    num_hands=max_hands,
+                    min_hand_detection_confidence=hand_confidences(settings["hand"])[0],
+                    min_hand_presence_confidence=hand_confidences(settings["hand"])[1],
+                    min_tracking_confidence=hand_confidences(settings["hand"])[2],
+                )
+                landmarkers.append((x0, x1, vision.HandLandmarker.create_from_options(options)))
             restart_tracking = False
-            quit_game = False
             try:
                 while True:
                     loop_start = time.monotonic()
@@ -2758,150 +2609,167 @@ def main() -> None:
                     if camera_frame is not None and frame_no != last_frame_no:   # a new camera picture: find the hands
                         last_frame_no = frame_no
                         small = cv2.resize(camera_frame, inference_size, interpolation=cv2.INTER_AREA)
+                        if settings["camera"] != 1.0:              # camera brightness (S window): brighter for the hand finder
+                            small = cv2.convertScaleAbs(small, alpha=settings["camera"], beta=0)
                         brightness = 0.9 * brightness + 0.1 * float(small.mean())
                         rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-                        landmarker.detect_async(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
-                                                time.monotonic_ns() // 1_000_000)
-                    with result_lock:
-                        got, got_time, count = latest["result"], latest["time"], latest["count"]
-                    if now - got_time > 0.5:
-                        result = None
+                        stamp = time.monotonic_ns() // 1_000_000
+                        for x0, x1, landmarker in landmarkers:
+                            strip = np.ascontiguousarray(rgb[:, int(x0 * rgb.shape[1]):int(x1 * rgb.shape[1])])
+                            landmarker.detect_async(mp.Image(image_format=mp.ImageFormat.SRGB, data=strip), stamp)
 
-                    # ---- this computer's player ----
-                    if count != last_count:
-                        last_count = count
-                        result = got
+                    with result_lock:
+                        snapshot = dict(part_results)
+                        counts_now = dict(part_counts)
+                    new_parts = [k for k in counts_now if counts_now[k] != last_counts.get(k, 0)]
+                    if not any(now - r[1] <= 0.5 for r in snapshot.values()):
+                        result = None
+                    # use the hands once every strip has a new answer (or it took too long)
+                    if new_parts and (len(new_parts) >= len(landmarkers) or now - last_process >= 0.06):
+                        last_counts = counts_now
                         if last_process:
                             tracker_fps = 0.8 * tracker_fps + 0.2 / max(1e-3, now - last_process)
                         last_process = now
-                        hands, shapes, ignored_hands = track_local_hands(result, me, now, width, height)
-                        if hosting:
-                            game.handle_player(me, hands, now, settings["sensitivity"])
-                        else:
-                            link.send(make_input(me, hands, shapes, now, settings["sensitivity"]))
+                        usable = [(x0, x1, snapshot[k][0]) for k, (x0, x1, _) in enumerate(landmarkers)
+                                  if k in snapshot and now - snapshot[k][1] <= 0.5]
+                        result = merge_results(usable) if usable else None
+                        assigned = assign_hands(result, game.players, now)
+                        ignored_hands = assigned["ignored"]
+                        for pid, p in game.players.items():
+                            hands = {}
+                            for role in ("skill", "main"):
+                                hit = assigned.get((pid, role))
+                                if hit is None:
+                                    continue
+                                x, y, lm = hit
+                                slot = p.hands[role]
+                                slot.points = [(int((1.0 - pt.x) * width), int(pt.y * height)) for pt in lm]
+                                slot.view, slot.view_time = [(1.0 - pt.x, pt.y) for pt in lm], now
+                                slot.trail.append((int(x * width), int(y * height)))
+                                if hand_is_open(lm):
+                                    slot.open_seen = now
+                                elif hand_is_fist(lm):
+                                    slot.fist_seen = now
+                                slot.wrist = (1.0 - lm[0].x, lm[0].y)
+                                slot.angle = hand_angle(lm)
+                                slot.side = hand_side(lm)
+                                hands[role] = (x, y)
+                            game.handle_player(p, hands, now, settings["sensitivity"])
+                    game.expire_hands(now)
+                    game.update(now, dt)
 
-                    # ---- the other computer ----
-                    connected = link.connected
-                    if hosting:
-                        if connected and not was_connected:          # 2P just joined: new fight
-                            game.reset()
-                            game.float_text(game.p2, "2P JOINED!", P2_ACCENT, now)
-                        for msg, arrived in link.receive():
-                            if msg.get("restart"):
-                                game.reset()
-                            if "t" in msg:
-                                apply_remote_input(game, game.p2, msg, clock.to_local(msg["t"], arrived))
-                        game.handle_player(game.p2, {}, now)          # 2P's hands gone for a while -> stand
-                        game.expire_hands(now)
-                        game.update(now, dt)
-                        if connected and now - last_sent >= 1.0 / SEND_RATE:
-                            last_sent = now
-                            link.send(game_state(game, now))
-                    else:
-                        for msg, arrived in link.receive():
-                            if "state" in msg:
-                                apply_state(game, msg, now)
-                                last_state = now
-                        smooth_players(game, dt)                      # glide between 1P's updates
-                        for slot in me.hands.values():                # forget hands the camera lost long ago
-                            if slot.points is not None and now - slot.seen_time > HAND_LOST_WAIT + 0.2:
-                                slot.reset_tracking()
-                    was_connected = connected
-
-                    # ---- drawing ----
                     np.copyto(frame, background)
+                    game.viewer_pid = 1 if SOLO["on"] else None   # (hand windows: SOLO = only 1P's hands)
                     game.draw(frame, now)
-                    head = (game.sx(me.x), game.sy(me.ground + me.jump_offset + PLAYER_H) - int(30 * scale))
-                    (tw, _), _ = cv2.getTextSize("YOU", cv2.FONT_HERSHEY_SIMPLEX, .6 * scale, max(1, int(2 * scale)))
-                    cv2.putText(frame, "YOU", (head[0] - tw // 2, max(int(130 * scale), head[1])),
-                                cv2.FONT_HERSHEY_SIMPLEX, .6 * scale, me.accent, max(1, int(2 * scale)))
-                    if result is not None:
-                        for ix, iy, text in ignored_hands:
+                    if result is not None and VIEW["info"]:
+                        for ix, iy, text in ignored_hands:      # show which hand is not being used
                             (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, .5 * scale, 1)
                             cv2.putText(frame, text, (int(ix * width) - tw // 2, int(iy * height)),
                                         cv2.FONT_HERSHEY_SIMPLEX, .5 * scale, (140, 140, 140), max(1, int(scale)))
-                    if camera_frame is None:
-                        put("STARTING THE CAMERA...", int(height * 0.30), (90, 210, 250), .8, center=True)
-                    elif brightness < TOO_DARK:
-                        put(f"TOO DARK ({int(brightness)}) - the camera can't see hands well: turn on a light, face the light",
-                            int(height * 0.30), (80, 80, 255), .6, center=True)
+
+                    if camera_frame is None:                    # no picture yet: the camera is starting
+                        warn = "STARTING THE CAMERA..."
+                        (tw, _), _ = cv2.getTextSize(warn, cv2.FONT_HERSHEY_SIMPLEX, .8 * scale, max(1, int(2 * scale)))
+                        cv2.putText(frame, warn, (width // 2 - tw // 2, int(height * 0.30)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .8 * scale, (90, 210, 250), max(1, int(2 * scale)))
+                    elif brightness < TOO_DARK:                # too dark for the hand tracker
+                        warn = f"TOO DARK ({int(brightness)}) - the camera can't see hands well: turn on a light, face the light"
+                        (tw, _), _ = cv2.getTextSize(warn, cv2.FONT_HERSHEY_SIMPLEX, .6 * scale, max(1, int(2 * scale)))
+                        cv2.putText(frame, warn, (width // 2 - tw // 2, int(height * 0.30)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .6 * scale, (80, 80, 255), max(1, int(2 * scale)))
 
                     hud_y = height - int(18 * scale)
-                    if hosting:
-                        if connected:
-                            net_line, net_col = f"YOU ARE 1P (yellow)   -   2P CONNECTED ({link.peer})", (125, 245, 165)
-                        else:
-                            net_line, net_col = f"YOU ARE 1P (yellow)   -   waiting for 2P...   your IP: {my_ip}", (90, 210, 250)
-                            put(f"WAITING FOR 2P  -  on 2P's computer type:  {my_ip}", int(height * 0.40), (90, 210, 250), .8, center=True)
-                    else:
-                        stale = connected and now - last_state > 1.5
-                        if connected and not stale:
-                            net_line, net_col = f"YOU ARE 2P (blue)   -   CONNECTED to 1P ({host_ip})", (125, 245, 165)
-                        else:
-                            net_line, net_col = f"YOU ARE 2P (blue)   -   connecting to {host_ip}...", (90, 210, 250)
-                            put(f"CONNECTING TO 1P ({host_ip})...", int(height * 0.40), (90, 210, 250), .8, center=True)
-                            put("same Wi-Fi?  right IP?  1P started first?  Windows Firewall allowed on 1P's computer?",
-                                int(height * 0.40) + int(34 * scale), (200, 200, 220), .5, center=True)
-                    put(net_line, hud_y - int(48 * scale), net_col)
-                    if me.hands["main"].points is None:
-                        put("raise your RIGHT hand (stand close to the camera)", hud_y - int(24 * scale), (90, 210, 250))
-                    elif right_label() is None:
-                        put("raise BOTH hands once, so the game learns which is your left hand (then it never moves you)",
-                            hud_y - int(24 * scale), (90, 210, 250))
+                    counts = [1 if p.hands["main"].points else 0 for p in (game.p1, game.p2)]
                     seen = len(result.hand_landmarks) if result is not None else 0
-                    ok_hand = me.hands["main"].points is not None
-                    put(f"RIGHT HAND {'OK' if ok_hand else '--'}   sees {seen} hand{'s' if seen != 1 else ''}   "
-                        f"fps: hands {tracker_fps:.0f}  camera {reader.fps:.0f}  screen {screen_fps:.0f}",
-                        hud_y, (125, 245, 165) if ok_hand else (120, 170, 250))
-                    keys = "ESC: HOW TO PLAY  M: MAP  S: SLIDERS  R: RESTART  Q: QUIT"
-                    (tw, _), _ = cv2.getTextSize(keys, cv2.FONT_HERSHEY_SIMPLEX, .45 * scale, max(1, int(scale)))
-                    cv2.putText(frame, keys, (width - tw - int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX,
-                                .45 * scale, (215, 210, 225), max(1, int(scale)))
-                    if not help_open and now - opened_at < 12:
-                        put("press ESC to see how to play", hud_y - int(72 * scale), (255, 255, 255))
+                    tracker = (f"    sees {seen} hand{'s' if seen != 1 else ''}   "
+                               f"fps: hands {tracker_fps:.0f}  camera {reader.fps:.0f}  screen {screen_fps:.0f}")
+                    if SOLO["on"]:
+                        status = f"SOLO TEST (every hand = 1P)    1P RIGHT HAND {'OK' if counts[0] else '--'}"
+                        all_ok = counts[0] == 1
+                    else:
+                        status = f"1P RIGHT HAND {'OK' if counts[0] else '--'}    2P RIGHT HAND {'OK' if counts[1] else '--'}"
+                        all_ok = counts == [1, 1]
+                    hint = ""                                   # hint on its own line above
+                    if not all_ok:
+                        hint = "raise your RIGHT hand" + ("" if SOLO["on"] or not VIEW["info"] else ", stand side by side   (testing alone? press 1)")
+                    elif right_label() is None:
+                        hint = "raise BOTH hands once" + (", so the game learns which is your left hand" if VIEW["info"] else "")
+                    if hint:
+                        cv2.putText(frame, hint, (int(30 * scale), hud_y - int(24 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .5 * scale, (90, 210, 250), max(1, int(scale)))
+                    if VIEW["info"]:                            # H: hand tracking numbers and the keys
+                        status += tracker
+                        cv2.putText(frame, status, (int(30 * scale), hud_y), cv2.FONT_HERSHEY_SIMPLEX, .5 * scale,
+                                    (125, 245, 165) if all_ok else (120, 170, 250), max(1, int(scale)))
+                        keys = "ESC: HOW TO PLAY  H: HIDE  S: SETTINGS  M: MAP  1: SOLO  R: RESTART  Q: QUIT"
+                        (tw, _), _ = cv2.getTextSize(keys, cv2.FONT_HERSHEY_SIMPLEX, .45 * scale, max(1, int(scale)))
+                        cv2.putText(frame, keys, (width - tw - int(30 * scale), hud_y - int(48 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .45 * scale, (215, 210, 225), max(1, int(scale)))
+                    elif not help_open and now - opened_at < 12:
+                        cv2.putText(frame, "ESC: how to play     S: settings     H: show hands", (int(30 * scale), hud_y),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .5 * scale, (230, 230, 240), max(1, int(scale)))
                     if EXIT["old_camera_auto"] and now - opened_at < 15:
-                        put("OLD CAMERA MODE: the game closed by itself last time (see crash_log.txt)",
-                            hud_y - int(96 * scale), (90, 210, 250))
-                    draw_settings(frame)
+                        note = "OLD CAMERA MODE: the game closed by itself last time (see crash_log.txt)"
+                        cv2.putText(frame, note, (int(30 * scale), height - int(90 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
+                                    .5 * scale, (90, 210, 250), max(1, int(scale)))
+                    if now - theme_shown_at < 1.5:              # the new art style's name for a moment
+                        panel._text(frame, f"畫風：{THEME['zh']}（T / Tab / S 設定 可以換）" if _help_font(10)[1]
+                                    else f"STYLE: {THEME['en']}  (T / Tab / S to change)", width // 2,
+                                    int(height * 0.24), int(34 * panel.ui), (255, 255, 255), center=True)
+                    panel.draw(frame)
                     if help_open:
-                        draw_help(frame, me.pid)
+                        draw_help(frame, 0)
                     cv2.imshow(WINDOW, frame)
 
-                    key = cv2.waitKey(1) & 0xFF
+                    key, arrow = read_key()
+                    if arrow and panel.visible:
+                        panel.arrow(arrow)                      # up / down / left / right: the settings window
                     spare = 1.0 / SCREEN_FPS - (time.monotonic() - loop_start)   # (waiting for the camera counts too)
                     if spare > 0.002:
                         time.sleep(spare)                       # (SCREEN_FPS, no faster: leave the computer to the hands)
                     if key == 27:                               # Esc: how-to-play screen on / off
                         help_open = not help_open
+                    if key in (ord("t"), ord("T"), 9):         # T or Tab (Tab works with the Chinese input method on): next art style
+                        settings["style"] = (settings["style"] + 1) % len(THEME_ORDER)
+                        panel.dirty, panel.changed_at = True, time.monotonic()
+                    if sync_theme(settings):                    # (T / Tab / the S window changed the art style)
+                        background = make_background(width, height)
+                        frame = background.copy()
+                        theme_shown_at = now
+                    if key in (ord("h"), ord("H")):            # H: show / hide the hands and the info text
+                        VIEW["info"] = not VIEW["info"]
                     if key in (ord("q"), ord("Q")):
                         EXIT["why"] = "Q pressed"
-                        quit_game = True
                         break
                     if key in (ord("s"), ord("S")):
-                        settings_visible = not settings_visible
+                        panel.visible = not panel.visible
                     if key in (ord("r"), ord("R")):
-                        if hosting:
-                            game.reset()
-                        else:
-                            link.send({"restart": 1})
-                    if key in (ord("m"), ord("M")):
-                        if hosting:                                 # 1P changes the map (2P follows)
-                            chosen = choose_map(background, game.map_id, cancel_ok=True)
-                            if chosen is None:
-                                quit_game = True
-                                break
-                            game.set_map(chosen)
-                            previous_time = time.monotonic()
-                        else:
-                            game.float_text(me, "1P PICKS THE MAP", (200, 200, 220), now)
-                    if settings_dirty:
-                        settings_dirty = False
-                        if tracker_settings_dirty:
-                            tracker_settings_dirty = False
-                            restart_tracking = True
-                            for slot in me.hands.values():
-                                slot.reset_tracking()
+                        game.reset()
+                    if key in (ord("m"), ord("M")):                 # change the map (a new fight starts)
+                        chosen = choose_map(background, game.map_id, cancel_ok=True)
+                        if chosen is None:
                             break
+                        game.set_map(chosen)
+                        previous_time = time.monotonic()
+                    if key == ord("1"):                         # solo test on / off (restarts the hand finder)
+                        SOLO["on"] = not SOLO["on"]
+                        for slot in game.p2.hands.values():
+                            slot.seen_pos = None
+                            slot.reset_tracking()
+                        restart_tracking = True
+                        break
+                    for p in game.players.values():               # (anti-shake from the S window)
+                        p.walk_deadzone = shake_deadzone(settings["shake"])
+                    if panel.dirty and panel.settled(now):        # changed a moment ago: save it
+                        panel.dirty = False
+                        save_settings(settings)
+                    if panel.tracker_dirty and panel.settled(now):   # hand tracking / resolution: new hand finder
+                        panel.tracker_dirty = False
+                        restart_tracking = True
+                        for p in game.players.values():
+                            for slot in p.hands.values():
+                                slot.reset_tracking()
+                        break
                     try:
                         hidden = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
                     except cv2.error:
@@ -2909,44 +2777,752 @@ def main() -> None:
                     hidden_for = hidden_for + dt if hidden else 0.0   # (only if it stays so: Windows can say so for a
                     if hidden_for > 0.3:                                #  moment while switching windows)
                         EXIT["why"] = "the game window was closed (X / Alt+F4) or Windows hid it"
-                        quit_game = True
                         break
             finally:
-                landmarker.close()
+                for _, _, landmarker in landmarkers:
+                    landmarker.close()
                 with result_lock:
-                    latest["result"], latest["time"] = None, 0.0
+                    part_results.clear()
+                    part_counts.clear()
+                last_counts = {}
                 result = None
-            if quit_game or not restart_tracking:
+            if not restart_tracking:
                 break
     finally:
-        link.close()
         reader.stop()
         cv2.destroyAllWindows()
 
 
+# ====================================================================================================
+# THE FULL-BODY PART
+# ====================================================================================================
+hf = sys.modules[__name__]                          # (the game above: the body part calls it hf.)
+log_step("game built in (one file)")
+
+WINDOW = "Body Fighter TEST"
+POSE_MODEL_URLS = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+                   "pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
+                   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+                   "pose_landmarker_lite/float16/1/pose_landmarker_lite.task")
+POSE_MODEL_PATH = Path(tempfile.gettempdir()) / "mediapipe_pose_landmarker_lite.task"
+
+# ---------- how the body moves the fighter (all distances: x / y of the camera picture, 0..1) ----------
+BODY_MOVE_GAIN = 0.8        # walk range: moving across the whole picture = 0.8 x the map width (up / down arrows in the game)
+WALK_GAIN_RANGE = (0.3, 2.0)
+BODY_SETTINGS_FILE = Path(__file__).resolve().with_name("body_fighter_settings.json")
+ANTI_SHAKE = 5              # 防抖強度 0 (off) ~ 10 (strongest); S window in the game
+GLITCH_JUMP = 0.12          # the shoulders jumping this much (of the picture) in ONE frame = the tracker slipped: wait a frame
+WRIST_GLITCH = 35.0         # an arm faster than this (torso lengths per second) = the tracker slipped, not a real swing
+HIP_SWITCH_TIME = 0.3       # hips seen / lost this long before switching between hips and shoulders
+ONE_EURO_BETA = 4.0         # how fast the smoothing lets go when you move (higher = less delay when walking)
+USED_POINTS = (0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)   # the body points the game uses
+JUMP_RISE = 0.22            # hips this much (x torso length) ABOVE where you normally stand -> jump
+DUCK_DROP = 0.30            # hips this much (x torso length) BELOW where you normally stand -> duck
+STAND_BACK = 0.15           # ...and back up to this much below -> stand up
+SLASH_SPEED = 3.2           # right wrist faster than this (torso lengths per second) -> slash
+SLASH_COOLDOWN = 0.45       # seconds between two slashes
+LOST_WAIT = 0.6             # body not seen this long -> stop walking, stand up
+MIN_VISIBLE = 0.5           # hips / shoulders seen at least this sure
+SKILL_SPEED = 3.0           # LEFT wrist faster than this (torso lengths per second) -> wave (toward the enemy) / quake (down)
+BODY_DASH_SPEED = 2.5            # body moving sideways faster than this (torso lengths per second) -> dash
+SKILL_HOLD = 0.3            # shield / heal poses: held this long
+SKILL_REST = 0.6            # after a skill, the arms moving back don't count for this long
+
+# landmark numbers of the MediaPipe pose model
+NOSE, L_SHOULDER, R_SHOULDER, L_ELBOW, R_ELBOW, L_WRIST, R_WRIST = 0, 11, 12, 13, 14, 15, 16
+L_HIP, R_HIP, L_KNEE, R_KNEE, L_ANKLE, R_ANKLE = 23, 24, 25, 26, 27, 28
+BODY_LINES = ((11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (11, 23), (12, 24), (23, 24),
+              (23, 25), (25, 27), (24, 26), (26, 28))
+
+
+BODY_ROWS = (    # the S window: key, label, lowest, highest, step, how it is shown, what it does
+    ("walk_gain", "走路幅度", WALK_GAIN_RANGE[0], WALK_GAIN_RANGE[1], 0.1, "{:.1f}x",
+     "同樣的身體移動，人物走多遠（設定關著時 ↑↓ 也能調）"),
+    ("shake", "防抖強度", 0, 10, 1, "{:.0f}", "越高人物越穩、不會抽動，但反應慢一點點；0 = 關掉"),
+)
+
+
+def body_limit(key, value):
+    for k, _, low, high, step, *_ in BODY_ROWS:
+        if k == key:
+            value = min(high, max(low, round(low + round((float(value) - low) / step) * step, 2)))
+            return round(value, 1) if step < 1 else int(value)
+    return value
+
+
+def load_body_settings():
+    """Walk range and anti-shake from body_fighter_settings.json (picked in the game last time), else the defaults."""
+    values = {"walk_gain": BODY_MOVE_GAIN, "shake": ANTI_SHAKE}
+    try:
+        saved = json.loads(BODY_SETTINGS_FILE.read_text(encoding="utf-8"))
+        for key in values:
+            if isinstance(saved.get(key), (int, float)):
+                values[key] = body_limit(key, saved[key])
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return values
+
+
+def save_body_settings(values):
+    try:
+        BODY_SETTINGS_FILE.write_text(json.dumps(values), encoding="utf-8")
+    except OSError:
+        pass
+
+
+class BodyPanel:
+    """S / Enter in the game: walk range and anti-shake. Up / down pick a row, left / right change it."""
+
+    def __init__(self, values):
+        self.v = values
+        self.visible = False
+        self.row = 0
+
+    def arrow(self, which):
+        """True if a value changed."""
+        if which in ("up", "down"):
+            self.row = (self.row + (1 if which == "down" else -1)) % len(BODY_ROWS)
+            return False
+        key, _, low, high, step, *_ = BODY_ROWS[self.row]
+        new = body_limit(key, self.v[key] + (step if which == "right" else -step))
+        changed = new != self.v[key]
+        self.v[key] = new
+        return changed
+
+    def draw(self, frame, ui):
+        h, w = frame.shape[:2]
+        pw, ph = int(560 * ui), int((120 + len(BODY_ROWS) * 56 + 40) * ui)
+        px, py = w // 2 - pw // 2, int(h * 0.2)
+        roi = frame[py:py + ph, px:px + pw]
+        roi[:] = (roi * 0.12 + np.array((40, 26, 30)) * 0.88).astype(roi.dtype)
+        cv2.rectangle(frame, (px, py), (px + pw, py + ph), (130, 105, 230), max(2, int(3 * ui)))
+        put_text_zh(frame, "設定（S 或 Enter 關閉）", w // 2, py + int(16 * ui), int(28 * ui), (245, 245, 255), True)
+        put_text_zh(frame, "↑↓ 選擇　←→ 調整", w // 2, py + int(58 * ui), int(16 * ui), (205, 175, 180), True)
+        b0, b1 = px + int(200 * ui), px + pw - int(100 * ui)
+        for i, (key, label, low, high, step, fmt, tip) in enumerate(BODY_ROWS):
+            ry = py + int((120 + i * 56) * ui)
+            chosen = i == self.row
+            if chosen:
+                cv2.rectangle(frame, (px + int(8 * ui), ry - int(22 * ui)), (px + pw - int(8 * ui), ry + int(22 * ui)), (80, 60, 110), -1)
+            put_text_zh(frame, label, px + int(24 * ui), ry - int(16 * ui), int(22 * ui), (190, 245, 255) if chosen else (235, 235, 255))
+            th = max(5, int(8 * ui))
+            knob = int(b0 + (self.v[key] - low) / (high - low) * (b1 - b0))
+            cv2.line(frame, (b0, ry), (b1, ry), (95, 90, 125), th)
+            cv2.line(frame, (b0, ry), (knob, ry), (130, 105, 230), th)
+            k = max(6, int(9 * ui))
+            cv2.rectangle(frame, (knob - k, ry - k), (knob + k, ry + k), (190, 245, 255), -1)
+            put_text_zh(frame, fmt.format(self.v[key]), b1 + int(16 * ui), ry - int(14 * ui), int(20 * ui), (235, 235, 255))
+        put_text_zh(frame, BODY_ROWS[self.row][6], w // 2, py + ph - int(40 * ui), int(17 * ui), (255, 220, 160), True)
+
+
+def ensure_pose_model() -> Path:
+    if POSE_MODEL_PATH.exists() and POSE_MODEL_PATH.stat().st_size < 100_000:
+        POSE_MODEL_PATH.unlink()                        # (a broken download from before)
+    if not POSE_MODEL_PATH.exists():
+        print("下載身體追蹤模型中... (Downloading the body tracking model...)")
+        last = None
+        for url in POSE_MODEL_URLS:
+            try:
+                urlretrieve(url, POSE_MODEL_PATH)
+                if POSE_MODEL_PATH.stat().st_size > 100_000:
+                    return POSE_MODEL_PATH
+            except Exception as exc:
+                last = exc
+            POSE_MODEL_PATH.unlink(missing_ok=True)
+        raise RuntimeError("身體追蹤模型下載失敗，請確認有網路。(Could not download the body model.)") from last
+    return POSE_MODEL_PATH
+
+
+class OneEuro:
+    """Smooths one jittery number: strong smoothing while it moves slowly (no trembling when you stand still),
+    little smoothing while it moves fast (no delay when you walk). The "One Euro filter" (Casiez et al. 2012)."""
+
+    def __init__(self):
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        return 1.0 / (1.0 + 1.0 / (2 * math.pi * cutoff * dt))
+
+    def __call__(self, value, t, min_cutoff, beta):
+        if self.x is None or t <= self.t or t - self.t > 0.5:
+            self.x, self.dx, self.t = value, 0.0, t
+            return value
+        dt, self.t = t - self.t, t
+        self.dx += self._alpha(1.0, dt) * ((value - self.x) / dt - self.dx)
+        self.x += self._alpha(min_cutoff + beta * abs(self.dx), dt) * (value - self.x)
+        return self.x
+
+
+def one_euro_params(level):
+    """Anti-shake level 1..10 -> (min cutoff Hz, beta): higher level = calmer when standing still."""
+    return 3.0 / (1.0 + 0.5 * level), ONE_EURO_BETA
+
+
+def walk_deadzone(level):
+    """Anti-shake level 0..10 -> how far the body must move before the fighter walks (part of the picture)."""
+    return 0.006 + 0.004 * level
+
+
+class BodyControl:
+    """Turns one person's body (pose landmarks, already mirrored: list of (x, y, visibility)) into the fighter's moves."""
+
+    def __init__(self):
+        self.gain = BODY_MOVE_GAIN  # walk range (S window / up-down arrows; online: 2P's own setting comes with 2P's moves)
+        self.level = ANTI_SHAKE     # anti-shake 0 (off) ~ 10 (S window; online: 2P's own setting comes with 2P's moves)
+        self.reset()
+
+    def reset(self):
+        self.base_y = None          # hip height when standing normally (learned while you stand)
+        self.torso = None           # shoulder -> hip length (smoothed)
+        self.anchor_x = None        # anti-shake anchor of the body's left / right position
+        self.armed = True           # a new jump only after landing back at the normal height
+        self.prev_wrist = None      # (time, x, y) of the right wrist, relative to the hips
+        self.last_slash = -10.0
+        self.last_seen = -10.0
+        self.last_time = None
+        self.points = None          # the latest (smoothed) landmarks (for the skeleton window)
+        self.state = "stand"
+        self.mode = None            # "hips" or "shoulders": what the moves are measured from
+        self.switch_since = None    # hips seen / lost since then (switch only once it lasts: no flicking back and forth)
+        self.prev_left = None       # (time, x, y) of the left wrist, relative to the hips
+        self.right_v = (0.0, 0.0)   # right wrist speed (torso lengths / s)
+        self.hip_hist = []          # (time, x) of the body, for the dash
+        self.pose_since = {"shield": None, "heal": None}
+        self.pose_used = {"shield": False, "heal": False}
+        self.skill_at = -10.0       # last skill move
+        self.jump_at = -10.0        # last jump (the arms swing when you jump: no quake right then)
+        self.slips = 0              # frames thrown away because the tracker slipped (anti-shake)
+        self.restart_body()
+
+    def restart_body(self):
+        """Forget the recent frames (the body came back, or really jumped somewhere else): measure from here again."""
+        self.hist = deque(maxlen=3)  # the last 3 raw frames (middle-of-3 filter)
+        self.filters = {}           # point -> (OneEuro x, OneEuro y)
+        self.last_ref = None        # (time, x, y) of the shoulders in the last frame used
+        self.pending = None         # (time, x, y): a frame where the body jumped - is it real?
+        self.anchor_x = None
+        self.base_y = None
+        self.prev_wrist = self.prev_left = None
+        self.hip_hist = []
+
+    def clean(self, lm, now):
+        """ANTI-SHAKE. Returns (fast, smooth) body points, or None for a frame where the tracker slipped.
+        fast:   the middle of the last 3 frames - a one-frame flicker is gone, a real swing stays fast (for speeds)
+        smooth: fast + One Euro smoothing - no trembling when standing still (for walking and drawing)."""
+        if self.level <= 0:
+            return lm, lm
+        ref = ((lm[L_SHOULDER][0] + lm[R_SHOULDER][0]) / 2, (lm[L_SHOULDER][1] + lm[R_SHOULDER][1]) / 2)
+        if self.last_ref is not None and now - self.last_ref[0] < 0.5:
+            if math.hypot(ref[0] - self.last_ref[1], ref[1] - self.last_ref[2]) > GLITCH_JUMP:
+                pend = self.pending
+                if (pend is None or now - pend[0] > 0.3
+                        or math.hypot(ref[0] - pend[1], ref[1] - pend[2]) > GLITCH_JUMP / 2):
+                    self.pending = (now, ref[0], ref[1])       # the body jumped in one frame: wait one frame and see
+                    self.slips += 1
+                    return None
+                self.restart_body()                             # it stayed there: a real move (or another person)
+        self.pending = None
+        self.last_ref = (now, ref[0], ref[1])
+        self.hist.append(lm)
+        fast = list(lm)
+        if len(self.hist) == 3:
+            for i in USED_POINTS:
+                xs = sorted(h[i][0] for h in self.hist)
+                ys = sorted(h[i][1] for h in self.hist)
+                fast[i] = (xs[1], ys[1], lm[i][2])
+        mc, beta = one_euro_params(self.level)
+        smooth = list(fast)
+        for i in USED_POINTS:
+            fx, fy = self.filters.setdefault(i, (OneEuro(), OneEuro()))
+            smooth[i] = (fx(fast[i][0], now, mc, beta), fy(fast[i][1], now, mc, beta), fast[i][2])
+        return fast, smooth
+
+    @staticmethod
+    def center(lm, mode):
+        """(x, y, torso) of the body: the hips, or the shoulders when the hips are out of the picture."""
+        sh_x = (lm[L_SHOULDER][0] + lm[R_SHOULDER][0]) / 2
+        sh_y = (lm[L_SHOULDER][1] + lm[R_SHOULDER][1]) / 2
+        if mode == "hips":
+            hip_y = (lm[L_HIP][1] + lm[R_HIP][1]) / 2
+            return (lm[L_HIP][0] + lm[R_HIP][0]) / 2, hip_y, max(0.05, hip_y - sh_y), sh_y
+        return sh_x, sh_y, max(0.05, 1.4 * abs(lm[L_SHOULDER][0] - lm[R_SHOULDER][0])), sh_y
+
+    def update(self, game, p, lm, now):
+        """lm = 33 (x, y, visibility) or None when this person is not seen."""
+        shoulders = lm is not None and min(lm[L_SHOULDER][2], lm[R_SHOULDER][2]) >= MIN_VISIBLE
+        if not shoulders:
+            if now - self.last_seen > LOST_WAIT:
+                p.walk_left = 0.0
+                p.crouching = False
+                self.restart_body()
+                self.state = "lost"
+            return
+        got = self.clean(lm, now)
+        if got is None:
+            return                                      # (a tracker slip: this frame is not used)
+        fast, sm = got
+        self.points = sm
+        gap = now - self.last_seen
+        self.last_seen = now
+
+        # hips or shoulders? (close to a laptop camera the hips are often out of the picture)
+        want = "hips" if min(lm[L_HIP][2], lm[R_HIP][2]) >= MIN_VISIBLE else "shoulders"
+        if self.mode is None:
+            self.mode = want
+        if want == self.mode:
+            self.switch_since = None
+        else:
+            if self.switch_since is None:
+                self.switch_since = now
+            if self.level <= 0 or now - self.switch_since >= HIP_SWITCH_TIME:   # (only once it lasts)
+                self.mode, self.switch_since = want, None
+                self.base_y, self.anchor_x, self.prev_wrist, self.prev_left, self.hip_hist = None, None, None, None, []
+        walk_x, rest_y, _, _ = self.center(sm, self.mode)          # smooth: walking, the normal height
+        hip_x, hip_y, torso_now, sh_y = self.center(fast, self.mode)   # fast: jumps, ducks, arm speeds
+        self.torso = torso_now if self.torso is None else self.torso + (torso_now - self.torso) * 0.1
+        torso = self.torso
+        if self.base_y is None:
+            self.base_y = rest_y
+        alive = game.winner is None
+
+        # WALK: the body left / right (smoothed, plus a dead zone: the anti-shake level sets both)
+        if self.anchor_x is None or gap > LOST_WAIT:
+            self.anchor_x = walk_x
+        dz = walk_deadzone(self.level)
+        anchor = min(max(self.anchor_x, walk_x - dz), walk_x + dz)
+        dx = anchor - self.anchor_x
+        self.anchor_x = anchor
+        if dx and alive:
+            p.walk_left = max(-hf.WALK_BACKLOG, min(hf.WALK_BACKLOG, p.walk_left + dx * hf.MAP_W * self.gain))
+            spread = min(max(gap, 1.0 / 60), 0.15)
+            p.walk_spread = 0.3 * p.walk_spread + 0.7 * spread
+            p.walk_rate = abs(p.walk_left) / (1.25 * p.walk_spread)
+
+        # JUMP / DUCK: the hips up / down from where you normally stand
+        rise = (self.base_y - hip_y) / torso            # + = higher than normal
+        if p.crouching:
+            if -rise < STAND_BACK:
+                p.crouching = False                     # stood up again
+                p.stood_at = now
+        elif -rise > DUCK_DROP and p.on_ground and alive:
+            p.crouching = True
+            p.duck_low = 0.0
+            p.action = ("DUCK", now)
+        if rise > JUMP_RISE and self.armed and p.on_ground and not p.crouching and alive:
+            p.jump_vy = hf.JUMP_RISE_SPEED
+            p.action = ("JUMP", now)
+            self.jump_at = now
+            self.armed = False
+        if rise < JUMP_RISE * 0.4:
+            self.armed = True                           # back down: the next jump can come
+        if abs((self.base_y - rest_y) / torso) < 0.1 and not p.crouching:   # standing still: learn the normal height
+            self.base_y += (rest_y - self.base_y) * 0.05
+        self.state = "jump" if not p.on_ground else "duck" if p.crouching else "stand"
+
+        # SLASH: the right wrist moves fast (measured from the hips, so walking does not count)
+        if fast[R_WRIST][2] >= MIN_VISIBLE:
+            wx, wy = fast[R_WRIST][0] - hip_x, fast[R_WRIST][1] - hip_y
+            if self.prev_wrist is not None and 0 < now - self.prev_wrist[0] <= 0.2:
+                t0, px, py = self.prev_wrist
+                speed = math.hypot(wx - px, wy - py) / (now - t0) / torso
+                self.right_v = ((wx - px) / (now - t0) / torso, (wy - py) / (now - t0) / torso)
+                if (SLASH_SPEED < speed < WRIST_GLITCH * (1 if self.level > 0 else 99)
+                        and now - self.last_slash > SLASH_COOLDOWN and alive):
+                    self.last_slash = now
+                    game.do_slash(p, now)
+            self.prev_wrist = (now, wx, wy)
+        else:
+            self.prev_wrist = None
+            self.right_v = (0.0, 0.0)
+        if alive:
+            self.skills(game, p, fast, sm, now, hip_x, hip_y, sh_y, torso)
+
+    def fire(self, game, p, skill, direction, now):
+        if game.use_skill(p, skill, direction, now):
+            self.skill_at = now
+
+    def skills(self, game, p, lm, sm, now, hip_x, hip_y, sh_y, torso):
+        """The five skills from body moves (the same skills, cooldowns and damage as the hand version).
+        lm: fast points (for speeds), sm: smoothed points (for held poses)."""
+        lw, rw = lm[L_WRIST], lm[R_WRIST]
+        resting = now - self.skill_at < SKILL_REST
+        too_fast = WRIST_GLITCH if self.level > 0 else 1e9   # faster than a real arm = the tracker slipped
+
+        # DASH: a quick big side step (the body moves sideways fast)
+        self.hip_hist = [(t, x) for t, x in self.hip_hist if now - t <= 0.13] + [(now, hip_x)]
+        t0, x0 = self.hip_hist[0]
+        if now - t0 >= 0.08 and not resting:
+            vx = (hip_x - x0) / (now - t0) / torso
+            if BODY_DASH_SPEED < abs(vx) < too_fast:
+                self.fire(game, p, "dash", 1 if vx > 0 else -1, now)
+                self.hip_hist = [(now, hip_x)]
+
+        # SHIELD (arms crossed in front of the chest) / HEAL (both hands above the head): held a moment
+        # (fast points: the middle-of-3 filter already removed flicker, and holding SKILL_HOLD is the anti-shake here)
+        slw, srw = lw, rw
+        both = slw[2] >= MIN_VISIBLE and srw[2] >= MIN_VISIBLE
+        head_y = lm[NOSE][1] if lm[NOSE][2] >= MIN_VISIBLE else sh_y - 0.4 * torso
+        poses = {
+            "heal": both and slw[1] < head_y and srw[1] < head_y,
+            "shield": (both and math.hypot(slw[0] - srw[0], slw[1] - srw[1]) < 0.45 * torso
+                       and sh_y - 0.1 * torso < (slw[1] + srw[1]) / 2 < sh_y + 0.7 * torso),
+        }
+        for name, held in poses.items():
+            if not held:
+                self.pose_since[name], self.pose_used[name] = None, False
+                continue
+            if self.pose_since[name] is None:
+                self.pose_since[name] = now
+            if not self.pose_used[name] and now - self.pose_since[name] >= SKILL_HOLD:
+                self.pose_used[name] = True             # (once per pose: put the arms down to use it again)
+                self.fire(game, p, name, p.facing, now)
+
+        # WAVE (left hand pushed fast toward the enemy) / QUAKE (left hand slammed down fast)
+        if lw[2] >= MIN_VISIBLE:
+            wx, wy = lw[0] - hip_x, lw[1] - hip_y
+            if self.prev_left is not None and 0 < now - self.prev_left[0] <= 0.2 and not resting:
+                t0, px, py = self.prev_left
+                vx, vy = (wx - px) / (now - t0) / torso, (wy - py) / (now - t0) / torso
+                if math.hypot(vx, vy) >= too_fast:
+                    pass                                # (a tracker slip, not a real push)
+                elif abs(vx) > SKILL_SPEED and abs(vx) > 1.5 * abs(vy) and (1 if vx > 0 else -1) == p.facing:
+                    self.fire(game, p, "wave", p.facing, now)
+                elif (vy > SKILL_SPEED and vy > 1.5 * abs(vx) and self.right_v[1] < 0.6 * SKILL_SPEED
+                      and now - self.jump_at > 0.3):
+                    self.fire(game, p, "quake", p.facing, now)   # (both arms coming down after HEAL = not a quake)
+            self.prev_left = (now, wx, wy)
+        else:
+            self.prev_left = None
+
+
+class BodyGame(hf.Game):
+    """The same game; the side windows show each player's body instead of hands (1P left, 2P right)."""
+
+    def __init__(self, width, height, map_id=0):
+        super().__init__(width, height, map_id)
+        self.controls = {1: BodyControl(), 2: BodyControl()}
+
+    def draw_hand_panels(self, frame, now):
+        U = self.U
+        pw, top, bottom = int(hf.HAND_PANEL_W * U), self.sy(hf.MAP_H), self.sy(0)
+        for pid, x0 in ((1, int(self.map_left) - pw), (2, int(self.map_left + hf.MAP_W * U))):
+            x0 = max(0, x0)
+            x1 = min(frame.shape[1], x0 + pw)
+            if x1 - x0 < 10:
+                continue
+            p, ctl = self.players[pid], self.controls[pid]
+            box = frame[top:bottom, x0:x1]
+            box[:] = (box * 0.35 + np.array(hf.THEME["panel"]) * 0.65).astype(box.dtype)
+            cv2.rectangle(frame, (x0, top), (x1 - 1, bottom - 1), p.accent, max(1, int(U / 70)))
+            lm = ctl.points
+            if lm is None or now - ctl.last_seen > 1.0:
+                continue
+            c = p.accent if now - ctl.last_seen < 0.3 else (120, 120, 120)
+            xs = [x * 4 / 3 for x, y, v in lm]          # (the camera picture is 4:3)
+            ys = [y for x, y, v in lm]
+            used = [i for i in range(11, 29) if lm[i][2] > 0.3] + [NOSE, L_SHOULDER, R_SHOULDER]
+            cx = (min(xs[i] for i in used) + max(xs[i] for i in used)) / 2
+            cy = (min(ys[i] for i in used) + max(ys[i] for i in used)) / 2
+            span = max(max(ys[i] for i in used) - min(ys[i] for i in used), 1e-3)
+            k = (bottom - top) * 0.8 / max(span, 0.45)
+            mx, my = (x0 + x1) / 2, (top + bottom) / 2
+            pts = [(int(mx + (x - cx) * k), int(my + (y - cy) * k)) for x, y in zip(xs, ys)]
+            for a, b in BODY_LINES:
+                if lm[a][2] > 0.3 and lm[b][2] > 0.3:
+                    cv2.line(frame, pts[a], pts[b], c, max(2, int(U / 40)))
+            cv2.circle(frame, pts[NOSE], max(4, int(U / 9)), c, max(2, int(U / 40)))
+            for i in (L_WRIST, R_WRIST, L_ANKLE, R_ANKLE):
+                if lm[i][2] > 0.3:
+                    cv2.circle(frame, pts[i], max(3, int(U / 25)), (255, 255, 255), -1)
+
+
+ERRORS = {"count": 0, "last": ""}
+
+
+def safe_update(game, pid, lm, now):
+    """One player's body moves. A mistake in them is written to body_crash_log.txt and the game goes on."""
+    try:
+        game.controls[pid].update(game, game.players[pid], lm, now)
+    except Exception as exc:
+        ERRORS["count"] += 1
+        ERRORS["last"] = f"{type(exc).__name__}: {exc}"
+        if ERRORS["count"] <= 3:                        # (the first few in full)
+            log_step(f"ERROR in {pid}P body moves:\n" + traceback.format_exc())
+
+
+def people_to_players(poses):
+    """Mirrored poses -> {1: lm, 2: lm}: the one most to the LEFT of the screen is 1P (one person = 1P only)."""
+    seen = sorted(poses, key=lambda lm: (lm[L_HIP][0] + lm[R_HIP][0]) / 2)[:2]
+    return {pid: lm for pid, lm in zip((1, 2), seen)}
+
+
+_TEXT_CACHE = {}
+
+
+def put_text_zh(frame, text, x, y, size, color=(255, 255, 255), center=False):
+    """Chinese text (PIL), cached. Falls back to English-safe cv2 text when no Chinese font is found."""
+    key = (text, size, color)
+    if key not in _TEXT_CACHE:
+        _TEXT_CACHE[key] = None
+        try:
+            from PIL import Image, ImageDraw
+            font, ok = hf._help_font(size)
+            if ok:
+                try:
+                    w = int(font.getlength(text)) + 8
+                except AttributeError:                  # (an old Pillow)
+                    w = int(font.getsize(text)[0]) + 8
+                im = Image.new("RGBA", (w, size + size // 2), (0, 0, 0, 0))
+                ImageDraw.Draw(im).text((4, 0), text, font=font, fill=(color[2], color[1], color[0], 255))
+                arr = np.array(im)
+                _TEXT_CACHE[key] = (arr[:, :, 2::-1].copy(), arr[:, :, 3:4] / 255.0)
+        except Exception:
+            if not _TEXT_CACHE.get("_warned"):
+                _TEXT_CACHE["_warned"] = True
+                log_step("Chinese text can't be drawn (pip install pillow):\n" + traceback.format_exc())
+    pic = _TEXT_CACHE[key]
+    if pic is None:
+        return
+    rgb, alpha = pic
+    h, w = rgb.shape[:2]
+    x = x - w // 2 if center else x
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(frame.shape[1], x + w), min(frame.shape[0], y + h)
+    if x1 <= x0 or y1 <= y0:
+        return
+    sub = frame[y0:y1, x0:x1]
+    a = alpha[y0 - y:y1 - y, x0 - x:x1 - x]
+    sub[:] = (sub * (1 - a) + rgb[y0 - y:y1 - y, x0 - x:x1 - x] * a).astype(np.uint8)
+
+
+HELP_LINES = (       # (name, what to do) ; name only = a heading
+    ("【基本動作】", None),
+    ("走路", "身體往左、往右移"),
+    ("跳", "真的跳起來"),
+    ("蹲", "蹲下（站起來就恢復）"),
+    ("揮劍", "右手快速揮一下（跳在空中＝跳劈，蹲著＝低砍）"),
+    ("【技能】冷卻時間看上面的技能格", None),
+    ("劍氣", "左手往對手的方向快速推出"),
+    ("衝刺", "往左或往右快速跨一大步（衝刺時什麼都打不到你）"),
+    ("盾", "雙手在胸前交叉，停一下"),
+    ("補血", "雙手舉高過頭，停一下"),
+    ("震地", "左手快速往下砸（在空中用＝從空中砸下來）"),
+    ("【設定】", None),
+    ("設定", "按 S 或 Enter：走路幅度、防抖強度（人物一直抽動就把防抖調高）"),
+)
+
+
+def draw_body_help(frame, ui):
+    """ESC: every move and skill (the game keeps going faintly behind)."""
+    frame[:] = (frame * 0.18).astype(frame.dtype)
+    w, h = frame.shape[1], frame.shape[0]
+    put_text_zh(frame, "動作說明（ESC 關閉）", w // 2, int(h * 0.07), int(36 * ui), (190, 245, 255), True)
+    x0 = w // 2 - int(330 * ui)
+    y = int(h * 0.07) + int(56 * ui)
+    for name, text in HELP_LINES:
+        if text is None:
+            y += int(10 * ui)
+            put_text_zh(frame, name, x0, y, int(24 * ui), (125, 245, 165))
+        else:
+            put_text_zh(frame, name, x0 + int(20 * ui), y, int(24 * ui), (190, 245, 255))
+            put_text_zh(frame, text, x0 + int(110 * ui), y, int(24 * ui), (235, 235, 255))
+        y += int(33 * ui)
+    put_text_zh(frame, "S 設定　　↑↓ 走路幅度　　T / Tab / ←→ 畫風　　M 地圖　　R 重來　　Q 離開", w // 2, h - int(70 * ui), int(20 * ui),
+                (205, 175, 180), True)
+
+
+def main():
+    hf.WINDOW = WINDOW                                  # (the map select screen draws in this window too)
+    try:
+        import ctypes
+        width, height = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    except (AttributeError, OSError):
+        width, height = 1280, 720
+    settings = hf.load_settings()
+    hf.set_theme(settings["theme"])
+    game = BodyGame(width, height)
+    body_set = load_body_settings()                    # walk range + anti-shake (S window)
+    panel = BodyPanel(body_set)
+
+    def apply_body_settings():
+        for c in game.controls.values():               # (one camera: the same for both players)
+            c.gain, c.level = body_set["walk_gain"], body_set["shake"]
+    apply_body_settings()
+    background = hf.make_background(width, height)
+    frame = background.copy()
+    ui = height / 720
+
+    lock = threading.Lock()
+    latest = {"result": None, "count": 0}
+
+    def on_result(result, _image, _ts):
+        with lock:
+            latest["result"] = result
+            latest["count"] += 1
+
+    model_bytes = ensure_pose_model().read_bytes()     # (bytes, not a path: a Chinese user name in the path can fail)
+    log_step(f"body model ok ({len(model_bytes) // 1024} KB)")
+    vision = mp.tasks.vision
+    options = vision.PoseLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_buffer=model_bytes),
+        running_mode=vision.RunningMode.LIVE_STREAM, num_poses=2,
+        min_pose_detection_confidence=0.5, min_pose_presence_confidence=0.5, min_tracking_confidence=0.5,
+        result_callback=on_result)
+    landmarker = vision.PoseLandmarker.create_from_options(options)
+    log_step("body tracker started")
+    reader = hf.CameraReader(threaded=hf.CAMERA_THREAD)
+    log_step(f"camera {'opened' if reader.wait_open(10.0) else 'NOT opened (another program using it?)'}")
+    first = {"frame": False, "pose": False}
+
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    previous = time.monotonic()
+    last_frame_no, last_count, last_ts = -1, 0, 0
+    theme_at = time.monotonic() + 1.5                  # (show the art style at the start too)
+    gain_at = -10.0
+    help_open = False
+    try:
+        while True:
+            loop_start = time.monotonic()
+            ok, camera_frame, frame_no = reader.latest()
+            if not ok:
+                raise RuntimeError("鏡頭 5 秒都沒有畫面：可能被其他程式用著，關掉後再開一次。")
+            now = time.monotonic()
+            dt = min(now - previous, 0.05)
+            previous = now
+
+            if camera_frame is not None and frame_no != last_frame_no:   # a new picture: find the bodies
+                last_frame_no = frame_no
+                small = cv2.resize(camera_frame, (480, 360), interpolation=cv2.INTER_AREA)
+                if settings["camera"] != 1.0:
+                    small = cv2.convertScaleAbs(small, alpha=settings["camera"], beta=0)
+                ts = max(last_ts + 1, int(now * 1000))
+                last_ts = ts
+                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+                landmarker.detect_async(image, ts)
+
+            with lock:
+                result, count = latest["result"], latest["count"]
+            if camera_frame is not None and not first["frame"]:
+                first["frame"] = True
+                log_step(f"first camera picture {camera_frame.shape}")
+            if count != last_count:                     # a new answer from the body finder
+                last_count = count
+                if not first["pose"] and result is not None and result.pose_landmarks:
+                    first["pose"] = True
+                    log_step(f"first body seen ({len(result.pose_landmarks)} people)")
+                poses = [[(1.0 - pt.x, pt.y, pt.visibility if pt.visibility is not None else 1.0) for pt in lm]
+                         for lm in (result.pose_landmarks or [])]
+                who = people_to_players(poses)
+                for pid in (1, 2):
+                    safe_update(game, pid, who.get(pid), now)
+            else:
+                for pid in (1, 2):                      # nobody new: still notice when a person left
+                    if now - game.controls[pid].last_seen > LOST_WAIT:
+                        safe_update(game, pid, None, now)
+            game.update(now, dt)
+
+            np.copyto(frame, background)
+            game.draw(frame, now)
+            if camera_frame is None:
+                put_text_zh(frame, "鏡頭啟動中…", width // 2, int(height * 0.30), int(30 * ui), (90, 210, 250), True)
+            elif game.controls[1].points is None:
+                put_text_zh(frame, "往後站，讓鏡頭看到你的頭到膝蓋", width // 2, int(height * 0.30), int(30 * ui),
+                            (90, 210, 250), True)
+            if camera_frame is not None:                # small camera picture (so you can see what it sees)
+                pw_, ph_ = int(120 * ui), int(90 * ui)       # (bottom-right corner, under the 2P window)
+                frame[height - ph_ - int(8 * ui):height - int(8 * ui), width - pw_ - int(8 * ui):width - int(8 * ui)] = \
+                    cv2.resize(cv2.flip(camera_frame, 1), (pw_, ph_))
+            words = {"stand": "站", "jump": "跳", "duck": "蹲", "lost": "看不到", None: "看不到"}
+            status = "   ".join(f"{pid}P：{words.get(c.state if c.points is not None else None)}"
+                               + ("（看肩膀）" if c.mode == "shoulders" and c.points is not None else "")
+                               for pid, c in game.controls.items())
+            put_text_zh(frame, status, int(20 * ui), height - int(75 * ui), int(20 * ui), (125, 245, 165))
+            put_text_zh(frame, "ESC 說明   S 設定（走路幅度、防抖）   ↑↓ 走路幅度   T/Tab/←→ 畫風   M 地圖   R 重來   Q 離開",
+                        width // 2, height - int(40 * ui), int(20 * ui), (230, 230, 240), True)
+            if now - theme_at < 1.5:
+                put_text_zh(frame, f"畫風：{hf.THEME['zh']}（T / Tab / ←→ 換畫風）", width // 2, int(height * 0.24), int(34 * ui), (255, 255, 255), True)
+            if now - gain_at < 1.5:
+                put_text_zh(frame, f"走路幅度：{body_set['walk_gain']:.1f}x（↑ 大一點　↓ 小一點）", width // 2, int(height * 0.30),
+                            int(30 * ui), (190, 245, 255), True)
+            if ERRORS["count"]:                         # something went wrong (written down): say so, keep playing
+                cv2.putText(frame, f"ERROR x{ERRORS['count']}: {ERRORS['last'][:90]}  (body_crash_log.txt)",
+                            (int(20 * ui), int(120 * ui)), cv2.FONT_HERSHEY_SIMPLEX, .5 * ui, (80, 80, 255), max(1, int(ui)))
+            if panel.visible:
+                panel.draw(frame, ui)
+            if help_open:
+                draw_body_help(frame, ui)
+            cv2.imshow(WINDOW, frame)
+
+            key, arrow = hf.read_key()
+            spare = 1.0 / hf.SCREEN_FPS - (time.monotonic() - loop_start)
+            if spare > 0.002:
+                time.sleep(spare)
+            if key in (ord("s"), ord("S"), 13):         # S / Enter: settings window (walk range, anti-shake)
+                panel.visible = not panel.visible
+                help_open = False
+                if not panel.visible:
+                    save_body_settings(body_set)
+            elif key == 27:                             # Esc: all moves and skills (or close the settings)
+                if panel.visible:
+                    panel.visible = False
+                    save_body_settings(body_set)
+                else:
+                    help_open = not help_open
+            if panel.visible and arrow:                 # settings open: the arrows change the settings
+                if panel.arrow(arrow):
+                    apply_body_settings()
+                arrow = None
+            if key in (ord("q"), ord("Q")):
+                break
+            if arrow in ("up", "down"):                 # up / down arrows: how far the fighter walks per body move
+                body_set["walk_gain"] = body_limit("walk_gain", body_set["walk_gain"] + (0.1 if arrow == "up" else -0.1))
+                apply_body_settings()
+                save_body_settings(body_set)
+                gain_at = now
+            step = 1 if key in (ord("t"), ord("T"), 9) or arrow == "right" else -1 if arrow == "left" else 0
+            if step:                                    # T / Tab / <- -> : art style (Tab and arrows work with 注音 on)
+                settings["style"] = (settings["style"] + step) % len(hf.THEME_ORDER)
+                hf.sync_theme(settings)
+                background = hf.make_background(width, height)
+                frame = background.copy()
+                hf.save_settings(settings)
+                theme_at = now
+            if key in (ord("r"), ord("R")):
+                game.reset()
+                for c in game.controls.values():
+                    c.reset()
+            if key in (ord("m"), ord("M")):
+                chosen = hf.choose_map(background, game.map_id, cancel_ok=True)
+                if chosen is None:
+                    break
+                game.set_map(chosen)
+                for c in game.controls.values():
+                    c.reset()
+                previous = time.monotonic()
+            try:
+                if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                    break
+            except cv2.error:
+                break
+    finally:
+        log_step("closing")
+        reader.stop()
+        landmarker.close()
+        cv2.destroyAllWindows()
+
+
 if __name__ == "__main__":
-    if CAMERA_THREAD and earlier_run_closed_by_itself():
-        CAMERA_THREAD = False                           # last time it vanished with the camera thread: the old way now
-        EXIT["old_camera_auto"] = True
-        print("上次遊戲自己關掉了：這次改用舊的鏡頭讀法 (CAMERA_THREAD = False)。")
-    crash_log = start_crash_log()
     try:
         main()
-        if crash_log:
-            crash_log.write(f"closed: {EXIT['why']}\n")
-            crash_log.flush()
-        if EXIT["why"] != "Q pressed":
-            print(f"\n遊戲結束了，原因 (why it ended): {EXIT['why']}")
-            try:
-                input("截圖這段文字傳給我，或把 crash_log.txt 傳給我。按 Enter 關閉。 (press Enter to close)")
-            except (EOFError, UnicodeEncodeError):
-                pass
-    except Exception:                                   # keep the window open so the error can be read
-        traceback.print_exc()
-        if crash_log:
-            traceback.print_exc(file=crash_log)
-            crash_log.flush()
+    except BaseException as exc:                        # don't just vanish: say why
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        text = traceback.format_exc()                   # (works on every Python 3 version)
+        log_step("ERROR:\n" + text)
+        print(f"\n遊戲出錯了，原因寫在 {BODY_LOG.name}，把這個檔案或上面的訊息傳給 Claude。")
         try:
-            input("\n出錯了:把上面的錯誤訊息截圖傳給我。按 Enter 關閉。 (Error above - press Enter to close)")
-        except (EOFError, UnicodeEncodeError):
+            input("按 Enter 關閉...")
+        except EOFError:
             pass
