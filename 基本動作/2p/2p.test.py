@@ -14,7 +14,10 @@ Python when Windows Firewall asks (tick private AND public networks), check the 
 RIGHT hand (does everything)
   move left / right ........ walk
   palm OPEN, move UP ....... jump (any hand that is not a fist): 1 unit high, just onto a stone or platform
-  FIST, move DOWN .......... duck (dodges the slash); bring the hand back up to stand
+                             in the air: hand down a bit, then UP again = DOUBLE JUMP (1 more unit)
+  FIST, move DOWN .......... duck: the body is 0.5 tall (dodges the slash, fits under low things); hand back up = stand
+  Stone and platforms are SOLID: you can't walk into them or jump up through them from below.
+  Hit boxes: a body is 1 tall (0.5 ducking), a sword wave 0.5; feet 0.5 up = jumped over low attacks.
   flick the WRIST .......... sword slash (turn the palm quickly, like swinging a sword)
   (open palm down / fist up do nothing, so you can move your hand back to the middle)
 
@@ -131,9 +134,14 @@ MAP_W = 15.0                # the whole map is 15 units long ...
 MAP_H = 4.0                 # ... and 4 units tall. All of it fits on the screen (1 unit = 128 px on 1920 x 1080)
 PLAYER_W = 1.0              # a player is 1 unit wide (two players can't overlap) ...
 PLAYER_H = 1.0              # ... and 1 unit tall
+CROUCH_H = 0.5              # ducking: the body is only 0.5 tall (normal slashes and air waves go over it,
+                            # and you fit under low platforms)
+PLATFORM_T = 0.2            # floating platforms are this thick. Everything is SOLID: you can't walk into it,
+                            # can't jump up through it (your head bumps) and you can stand on it
+AIR_JUMPS = 1               # jumps you get in the air: 1 = double jump
+DOUBLE_JUMP_DIP = 0.03      # double jump = in the air, the open hand goes DOWN a bit, then UP again
 STEP_UP = 0.35              # walking up a step this high (or lower) happens by itself; higher ones you jump onto
 SLASH_REACH_UP = 1.8        # a slash reaches a body this far above / below you (units)
-WAVE_LEVEL_DIFF = 0.35      # a sword wave flies along the ground level it was fired from; other levels it misses
 LAVA_DMG = 3                # standing in lava: this much damage ...
 LAVA_TICK = 0.4             # ... every this many seconds
 
@@ -146,16 +154,16 @@ MAPS = [
      "desc": "平坦的地面，面對面決勝負。", "desc_en": "Flat ground: face to face.",
      "terrain": []},
     {"name": "空中平台", "en": "SKY PLATFORMS", "start": (4.2, 10.8),
-     "desc": "兩邊平台高 1 格，從下面跳上去；中間高 2 格，要從旁邊平台再跳。",
-     "desc_en": "Side platforms are 1 high: jump up through them. The middle one is 2 high: jump again from a side one.",
-     "terrain": [("platform", 1.8, 5.0, 1.0), ("platform", 10.0, 13.2, 1.0), ("platform", 5.6, 9.4, 2.0)]},
+     "desc": "平台是實心的。兩邊高 2 格要連跳上去，中間高 2.8 格。",
+     "desc_en": "Solid platforms: the side ones are 2 high (double jump from beside them), the middle one 2.8.",
+     "terrain": [("platform", 2.0, 5.0, 2.0), ("platform", 10.0, 13.0, 2.0), ("platform", 6.3, 8.7, 2.8)]},
     {"name": "山丘", "en": "HILL", "start": (3.0, 12.0),
      "desc": "中間是高地，走上台階就到；兩邊 1 格高的石柱可以跳上去，還能擋劍氣。",
      "desc_en": "High ground in the middle (walk up the steps); 1-high stone pillars block waves - jump onto them.",
      "terrain": [("block", 4.5, 5.5, 0.3), ("block", 5.5, 9.5, 0.6), ("block", 9.5, 10.5, 0.3),
                  ("block", 1.3, 1.8, 1.0), ("block", 13.2, 13.7, 1.0)]},
     {"name": "熔岩", "en": "LAVA", "start": (2.0, 13.0),
-     "desc": "站在熔岩上會一直扣血，上面 1 格高的平台可以跳上去；中間有石台。",
+     "desc": "熔岩會一直扣血。上面的平台是實心的，跳上去走過去。",
      "desc_en": "Lava burns while you stand in it - cross on the platforms above. A stone block in the middle.",
      "terrain": [("lava", 3.5, 5.5, 0.0), ("lava", 9.5, 11.5, 0.0), ("platform", 3.3, 5.7, 1.0),
                  ("platform", 9.3, 11.7, 1.0), ("block", 6.8, 8.2, 0.5)]},
@@ -166,7 +174,9 @@ MAX_HP = 100
 SLASH_DMG = 8               # normal slash (ducking dodges it)
 JUMP_SLASH_DMG = 12         # jump + slash: chops from above, ducking does NOT dodge it
 LOW_SLASH_DMG = 8           # duck + slash: sweeps the legs, only jumping dodges it
-LOW_DODGE_HEIGHT = 0.35     # in the air higher than this (units) -> the low slash misses
+JUMP_DODGE_HEIGHT = 0.5     # feet this high above where you stand (units) = you jumped OVER the low attacks:
+                            # low slash, ground quake (and a ground sword wave, which is 0.5 tall)
+LOW_DODGE_HEIGHT = JUMP_DODGE_HEIGHT
 COMBO_TURN_DEG = 35         # the wrist turns this much DURING the jump / duck move -> jump slash / low slash
 COMBO_GRACE = 0.3           # after a jump / duck starts, a flick that finishes within this time still makes the combo
 COMBO_WAIT = 0.15           # flick while the hand starts moving up / down: wait this long to see if it's a combo
@@ -181,7 +191,9 @@ WAVE_COOLDOWN = 3.5         # SWORD WAVE: open left hand PUSHED toward the enemy
 WAVE_DMG = 10
 WAVE_SPEED = 13.5           # units per second
 WAVE_RANGE = 4.0            # a sword wave flies this far (units) from your sword, then it's gone
-WAVE_DODGE_HEIGHT = 0.55    # in the air higher than this (units) -> the wave flies under you
+WAVE_H = 0.5                # a sword wave is 0.5 tall, starting at the feet of whoever fired it; it hits a body it touches
+                            # (from the ground: jump 0.5 to clear it, ducking doesn't help; from the air: duck under it)
+WAVE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # fired with the feet this high = AIR WAVE (ducking gets under it)
 SHIELD_COOLDOWN = 6.0       # SHIELD: left FIST raised UP -> blocks every slash and wave for SHIELD_TIME
 SHIELD_TIME = 1.5
 DASH_COOLDOWN = 2.5         # DASH: left FIST swiped left / right -> dash that way, nothing can hit you meanwhile
@@ -193,7 +205,7 @@ HEAL_HP = 15
 QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the floor shakes around you
 QUAKE_DMG = 8
 QUAKE_DELAY = 0.35          # time to see it coming and jump
-QUAKE_DODGE_HEIGHT = 0.35   # in the air higher than this (units) when it lands -> no damage
+QUAKE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # in the air this high (units) when it lands -> no damage
 QUAKE_RANGE = 3.0           # the shock runs this far to each side of you (units); farther away it misses
 # Skills in the AIR:  wave = flies at your height (the other one must DUCK, jumping doesn't help)
 #                     quake = you slam straight down and the floor shakes when you land
@@ -371,7 +383,7 @@ def draw_terrain(frame, terrain, sx, sy, U, now):
             cv2.line(frame, (x0, top), (x1, top), (185, 170, 215), max(2, int(0.05 * U)))
         elif t["kind"] == "platform":
             top = sy(t["top"])
-            th = max(3, int(0.12 * U))
+            th = max(3, int(PLATFORM_T * U))                                # (as thick as it is solid)
             cv2.rectangle(frame, (x0, top), (x1, top + th), (98, 82, 132), -1)
             cv2.line(frame, (x0, top), (x1, top), (210, 198, 240), max(2, int(0.04 * U)))
             for xx in (x0 + th, x1 - th):                                  # little glowing ends
@@ -532,6 +544,10 @@ class Player:
         self.jump_vy = 0.0
         self.crouching = False
         self.crouch_amt = 0.0
+        self.low_ceiling = False        # squeezed under something lower than a standing body: stays ducked
+        self.air_jumps = AIR_JUMPS      # double jumps left (back to AIR_JUMPS on landing)
+        self.jump_hand_top = 0.0        # highest the right hand got since the last jump ...
+        self.jump_hand_dipped = False   # ... and whether it came down a bit since (needed for a double jump)
         self.duck_low = 0.0             # lowest wrist position while ducking
         self.stood_at = -10.0
         self.attack_started = -10.0
@@ -560,6 +576,11 @@ class Player:
     @property
     def on_ground(self):
         return self.jump_offset <= 0.0 and self.jump_vy == 0.0
+
+    @property
+    def body_h(self):
+        """How tall the body is now: ducking (or squeezed under something low) = CROUCH_H, else PLAYER_H."""
+        return CROUCH_H if (self.crouching or self.low_ceiling) else PLAYER_H
 
 
 _last_pick = {}     # pid -> (x, y, time) of the hand used last time
@@ -858,31 +879,45 @@ class Game:
         """Use map 0..3 (MAPS) and start a new fight on it."""
         self.map_id = map_id % len(MAPS)
         m = MAPS[self.map_id]
-        self.terrain = [{"kind": k, "x0": x0, "x1": x1, "top": top} for k, x0, x1, top in m["terrain"]]
+        self.terrain = [{"kind": k, "x0": x0, "x1": x1, "top": top,
+                         "bottom": top - PLATFORM_T if k == "platform" else 0.0}      # (solid from bottom to top)
+                        for k, x0, x1, top in m["terrain"]]
         self.p1.start_x, self.p2.start_x = m["start"]
         self.reset()
 
     def support(self, x, y, step=0.0):
-        """Height of the highest surface under a player at x whose feet are at height y.
-        Surfaces up to `step` above the feet count too (walking up a small step); platforms only from above."""
+        """Height of the highest surface under a player at x (1 unit wide) whose feet are at height y.
+        Surfaces up to `step` above the feet count too (walking up a small step)."""
         best = 0.0
-        half = PLAYER_W * 0.3                                           # the feet
+        half = PLAYER_W / 2
         for t in self.terrain:
-            if t["kind"] == "lava" or not (t["x0"] < x + half and t["x1"] > x - half):
+            if t["kind"] == "lava" or not (t["x0"] < x + half - 1e-6 and t["x1"] > x - half + 1e-6):
                 continue
-            reach = y + (step if t["kind"] == "block" else 0.0) + 1e-6
-            if t["top"] <= reach and t["top"] > best:
+            if t["top"] <= y + step + 1e-6 and t["top"] > best:
                 best = t["top"]
         return best
 
+    def ceiling(self, x, y, h):
+        """Where a head stops: the lowest solid bottom above a body at x whose feet are at y and is h tall
+        (the top of the map, MAP_H, if nothing is there)."""
+        best = MAP_H
+        half = PLAYER_W / 2
+        for t in self.terrain:
+            if t["kind"] == "lava" or not (t["x0"] < x + half - 1e-6 and t["x1"] > x - half + 1e-6):
+                continue
+            if t["bottom"] >= y + h - 1e-6 and t["bottom"] < best:
+                best = t["bottom"]
+        return best
+
     def wall_stop(self, p, old_x):
-        """Solid blocks stop you from the side (unless you are above them, or it's a small step)."""
+        """Solid things stop you from the side (unless you are above or below them, or it's a small step)."""
         y = p.ground + p.jump_offset
         lim = STEP_UP if p.on_ground else 0.0
         half = PLAYER_W / 2
+        h = p.body_h
         for t in self.terrain:
-            if t["kind"] != "block" or t["top"] <= y + lim + 1e-6:
-                continue
+            if t["kind"] == "lava" or t["top"] <= y + lim + 1e-6 or t["bottom"] >= y + h - 1e-6:
+                continue                                                # under the feet / a small step / over the head
             if old_x + half <= t["x0"] + 1e-6 and p.x + half > t["x0"]:       # walked right into its left side
                 p.x = t["x0"] - half
             elif old_x - half >= t["x1"] - 1e-6 and p.x - half < t["x1"]:     # walked left into its right side
@@ -959,6 +994,10 @@ class Game:
             ahist.popleft()
 
         settled = now - hs.track_start >= HAND_SETTLE       # just raised into view: no moves yet
+        if not p.on_ground:                                 # in the air: did the hand come down a bit? (double jump)
+            p.jump_hand_top = min(p.jump_hand_top, w[1])
+            if w[1] >= p.jump_hand_top + DOUBLE_JUMP_DIP:
+                p.jump_hand_dipped = True
         if not settled:                                     # ...and the raising itself doesn't count later
             while len(hist) > 1:
                 hist.popleft()
@@ -1017,6 +1056,7 @@ class Game:
             was_fist = high[3] == "fist" or ("fist" in shapes and "open" not in shapes) or not REQUIRE_OPEN_PALM
             if rise >= JUMP_MIN_Y and rise > rise_side and not_fist and now - p.stood_at > NO_JUMP_AFTER_STAND:
                 p.jump_vy = JUMP_RISE_SPEED                 # hand (not a fist) UP = jump
+                p.jump_hand_top, p.jump_hand_dipped = w[1], False
                 hs.last_gesture = now
                 p.action = ("JUMP", now)
                 p.main_move_at, p.main_move_dir = now, -1
@@ -1035,6 +1075,21 @@ class Game:
             else:
                 starting = ((rise >= COMBO_START_MOVE and rise > rise_side and not_fist)
                             or (fall >= COMBO_START_MOVE and fall > fall_side and was_fist))
+        elif (settled and alive and not p.on_ground and p.air_jumps > 0 and not p.slam and p.jump_hand_dipped
+              and now - hs.last_gesture > GESTURE_COOLDOWN and len(hist) >= 2):
+            low_y = max(e[2] for e in hist)                 # in the air: open hand down a bit, then UP again
+            low = [e for e in hist if e[2] >= low_y - 0.015][-1]
+            rise, rise_side = (low[2] - w[1]) * sens, abs(w[0] - low[1]) * sens
+            if rise >= JUMP_MIN_Y and rise > rise_side and (low[3] != "fist" or not REQUIRE_OPEN_PALM):
+                p.jump_vy = JUMP_RISE_SPEED                 # DOUBLE JUMP: another 1.2 up from here
+                p.air_jumps -= 1
+                p.jump_hand_top, p.jump_hand_dipped = w[1], False
+                hs.last_gesture = now
+                p.action = ("DOUBLE JUMP", now)
+                p.main_move_at, p.main_move_dir = now, -1
+                combo_or_wait("jump")                       # + flick = JUMP SLASH
+                hist.clear()
+                fired = True
 
         # flick the wrist = sword slash
         if not fired and settled and hs.angle is not None and len(ahist) >= 2 and ready:
@@ -1143,7 +1198,7 @@ class Game:
         p.skill_ready[skill] = now + SKILL_COOLDOWN[skill]
         p.skill_action = (skill.upper() + "!", now)
         if skill == "wave":                                 # flies at your height (in the air: duck to dodge it)
-            air = p.jump_offset > WAVE_DODGE_HEIGHT
+            air = p.jump_offset >= WAVE_DODGE_HEIGHT
             self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "x0": p.x + p.facing * 0.6, "dir": p.facing,
                                "born": now, "passed": False, "h": round(p.jump_offset, 4), "air": air,
                                "level": round(p.ground, 4)})
@@ -1202,22 +1257,18 @@ class Game:
 
     def defends(self, opp, kind, now):
         """Why opp is NOT hit by this attack (the text to show), or None if it hits.
-        kind: "normal" / "jump" / "low" slash, "wave", "airwave" or "quake"."""
+        kind: "normal" / "jump" / "low" slash, "wave" or "quake"."""
         if now < opp.dash_until:
             return "DODGE!"                                 # dashing: nothing hits
         if now < opp.shield_until:
             return "BLOCK!"                                 # shield: blocks everything
-        if kind == "normal" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # ducking dodges a normal slash
-        if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT:
-            return "JUMP!"                                  # only jumping dodges a low slash
-        if kind == "wave" and opp.jump_offset > WAVE_DODGE_HEIGHT:
-            return "JUMP!"                                  # the wave flies under you
-        if kind == "airwave" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # a wave from the air flies over you
-        if kind == "quake" and opp.jump_offset > QUAKE_DODGE_HEIGHT:
-            return "JUMP!"                                  # in the air when the floor shakes
-        return None
+        if kind == "normal" and opp.body_h <= CROUCH_H:
+            return "DUCK!"                                  # ducking (0.5 tall) dodges a normal slash
+        if kind == "low" and opp.jump_offset >= LOW_DODGE_HEIGHT:
+            return "JUMP!"                                  # only jumping 0.5 high dodges a low slash
+        if kind == "quake" and opp.jump_offset >= QUAKE_DODGE_HEIGHT:
+            return "JUMP!"                                  # 0.5 in the air when the floor shakes
+        return None                                         # (sword waves: update_waves checks the 0.5-tall wave vs the body)
 
     def hit(self, p, opp, dmg, now, push=True):
         opp.hp = max(0, opp.hp - dmg)
@@ -1248,7 +1299,8 @@ class Game:
         for p in (self.p1, self.p2):
             p.x = max(lo, min(hi, p.x))
         a, b = sorted((self.p1, self.p2), key=lambda q: q.x)
-        same_height = abs((a.ground + a.jump_offset) - (b.ground + b.jump_offset)) < PLAYER_H
+        fa, fb = a.ground + a.jump_offset, b.ground + b.jump_offset
+        same_height = fa < fb + b.body_h - 1e-6 and fb < fa + a.body_h - 1e-6   # the two bodies overlap up / down
         if same_height and b.x - a.x < PLAYER_W:
             mid = (a.x + b.x) / 2
             a.x, b.x = mid - PLAYER_W / 2, mid + PLAYER_W / 2
@@ -1280,6 +1332,11 @@ class Game:
                 fall = 0.0 if p.slam else JUMP_GRAVITY
                 y_new = y + p.jump_vy * dt - 0.5 * fall * dt * dt         # (exact: the same height at any frame rate)
                 p.jump_vy -= fall * dt
+                if y_new > y:                                            # going up: the head bumps into solid things
+                    roof = self.ceiling(p.x, y, p.body_h)
+                    if y_new + p.body_h > roof:
+                        y_new = max(y, roof - p.body_h)
+                        p.jump_vy = 0.0
                 if y_new <= below and y_new <= y:                        # landed
                     y = below
                     p.jump_vy = 0.0
@@ -1292,7 +1349,10 @@ class Game:
                 y = max(y, self.support(p.x, y, STEP_UP))
             p.ground = self.support(p.x, y)                              # (walked off an edge: falls next frame)
             p.jump_offset = max(0.0, y - p.ground)
-            target = 1.0 if p.crouching else 0.0                         # smooth duck animation
+            p.low_ceiling = self.ceiling(p.x, y, CROUCH_H) - y < PLAYER_H - 1e-6   # no room to stand up here
+            if p.on_ground:
+                p.air_jumps = AIR_JUMPS                                  # landed: the double jump is back
+            target = 1.0 if (p.crouching or p.low_ceiling) else 0.0      # smooth duck animation
             p.crouch_amt += (target - p.crouch_amt) * min(1.0, dt * 14)
             if self.in_lava(p) and self.winner is None:                  # lava burns
                 if now >= p.lava_next:
@@ -1331,16 +1391,25 @@ class Game:
                 wv["x"] = end
                 wv["done"] = True
             level = wv.get("level", 0.0)
-            if any(t["kind"] == "block" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > level + 0.15
-                   for t in self.terrain):
-                continue                                                 # hit stone: gone
+            w_lo = level + wv.get("h", 0.0)                              # the wave: from w_lo up to w_hi (0.5 tall)
+            w_hi = w_lo + WAVE_H
+            if any(t["kind"] != "lava" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > w_lo + 1e-6
+                   and t["bottom"] < w_hi - 1e-6 for t in self.terrain):
+                continue                                                 # hit stone / a platform: gone
             owner, target = self.players[wv["owner"]], self.players[3 - wv["owner"]]
             lo, hi = min(x_old, wv["x"]), max(x_old, wv["x"])
             if not wv["passed"] and lo <= target.x + PLAYER_W / 2 and hi >= target.x - PLAYER_W / 2:   # reached the body
-                if abs(target.ground - level) > WAVE_LEVEL_DIFF:
-                    why = "-"                                            # on another level: it flies past
+                feet = target.ground + target.jump_offset
+                if self.winner is not None:
+                    why = "-"
+                elif feet < w_hi - 1e-6 and feet + target.body_h > w_lo + 1e-6:   # the wave touches the body
+                    why = self.defends(target, "wave", now)                     # (shield / dash still save you)
+                elif target.jump_offset > 0.0 and feet >= w_hi - 1e-6:
+                    why = "JUMP!"                                        # jumped over it (0.5 high is enough)
+                elif target.body_h <= CROUCH_H and feet + PLAYER_H > w_lo + 1e-6:
+                    why = "DUCK!"                                        # ducked under it
                 else:
-                    why = self.defends(target, "airwave" if wv.get("air") else "wave", now) if self.winner is None else "-"
+                    why = "-"                                            # on another level: it flies past
                 if why is None:
                     self.hit(owner, target, WAVE_DMG, now)
                     continue                                             # the wave is used up
@@ -1352,7 +1421,7 @@ class Game:
         for a in alive:                                                  # two waves meeting cancel each other
             for b in alive:
                 if a["owner"] == 1 and b["owner"] == 2 and not a.get("gone") and not b.get("gone") \
-                        and abs(a.get("level", 0.0) - b.get("level", 0.0)) <= WAVE_LEVEL_DIFF \
+                        and abs(a.get("level", 0.0) + a.get("h", 0.0) - b.get("level", 0.0) - b.get("h", 0.0)) < WAVE_H \
                         and (a["x"] - b["x"]) * a["dir"] >= -0.15:
                     a["gone"] = b["gone"] = True
                     self.floaters.append({"text": "CLASH!", "x": (a["x"] + b["x"]) / 2, "y": a.get("level", 0.0) + 1.3, "t": now,
@@ -1413,9 +1482,9 @@ class Game:
                 cv2.circle(frame, (X, cy), int(0.51 * U), (255, 255, 255), max(1, int(1.5 * fs)))
         for wv in self.waves:                                            # sword waves (at the height they were fired)
             col = self.players[wv["owner"]].accent
-            cx, cy = self.sx(wv["x"]), self.sy(wv.get("level", 0.0) + wv.get("h", 0.0) + 0.52)
+            cx, cy = self.sx(wv["x"]), self.sy(wv.get("level", 0.0) + wv.get("h", 0.0) + WAVE_H / 2)   # as tall as it hits
             a0, a1 = (-70, 70) if wv["dir"] > 0 else (110, 250)
-            ax, ay = int(0.13 * U), int(0.35 * U)
+            ax, ay = int(0.13 * U), int(WAVE_H / 2 * U)
             for k in range(3, 0, -1):                                    # fading trail
                 tx = cx - wv["dir"] * int(k * 0.1 * U)
                 cv2.ellipse(frame, (tx, cy), (ax, ay), 0, a0, a1,
@@ -1498,7 +1567,7 @@ class Game:
         (tw, _), _ = cv2.getTextSize(mname, font, .4 * s, max(1, int(s)))
         cv2.putText(frame, mname, (w // 2 - tw // 2, top + bar_h + int(20 * s)), font, .4 * s, (190, 180, 215), max(1, int(s)))
         hints = [
-            "RIGHT hand: move L/R = walk  |  palm UP = jump  |  FIST DOWN = duck  |  flick WRIST = slash (ducking dodges)",
+            "RIGHT hand: move L/R = walk  |  palm UP = jump (again in the air = double)  |  FIST DOWN = duck  |  flick WRIST = slash",
             "JUMP + flick = JUMP SLASH (ducking can't dodge)   |   DUCK + flick = LOW SLASH (only jumping dodges)",
             "LEFT hand:  open PUSH = WAVE  |  FIST UP = SHIELD  |  FIST SWIPE = DASH  |  open UP = HEAL  |  FIST DOWN = QUAKE",
         ]
@@ -1876,19 +1945,19 @@ def _help_texts(pid, zh):
             "title": "怎麼玩", "keys": "ESC 關閉說明      M 換地圖      R 重新開始      S 偵測設定      Q 離開遊戲", "who": who,
             "cards": [
                 ("前進 / 後退", "walk", "右手左右移動就會走路。" + fwd),
-                ("跳", "jump", "張開手掌（不是握拳）往上揮。跳 1 格高，剛好跳得上石頭和平台。"),
-                ("蹲下閃避", "duck", "握拳往下壓，手抬回來就站起來。可以閃過普通揮劍。"),
+                ("跳 / 連跳", "jump", "張開手往上揮，跳 1 格。空中手稍微放下再往上揮＝連跳。石頭、平台是實心的，從下面跳不過去。"),
+                ("蹲下閃避", "duck", "握拳往下壓，身體變 0.5 格高，閃過普通揮劍、空中劍氣，也能鑽到低的平台下。手抬回來就站起來。"),
                 ("揮劍", "slash", "手腕在原地快速轉一下。傷害 8。"),
                 ("跳劈", "jumpslash", "跳的同時甩手腕，或在空中甩。蹲下閃不掉！傷害 12。"),
                 ("蹲劈", "lowslash", "握拳往下的同時甩手腕，或蹲著甩。只有跳起來閃得掉。傷害 8。"),
                 ("把手移回中間", "reset", "張開手往下、握拳往上都不算動作，可以放心把手移回中間。"),
-                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，傷害 10。地上放的跳起來閃，空中放的蹲下閃。冷卻 3.5 秒。"),
+                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，高 0.5 格，傷害 10。地上放的跳 0.5 格閃，空中放的蹲下閃。冷卻 3.5 秒。"),
                 ("左手：護盾", "shield", "左手握拳往上舉。1.5 秒內擋下所有攻擊。冷卻 6 秒。"),
                 ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝 5 格，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
                 ("左手：治療", "heal", "左手張開往上舉。回復 15 HP。冷卻 12 秒。"),
                 ("左手：震地", "quake", "左手握拳往下砸，0.35 秒後左右 3 格震地，傷害 8，跳起來閃。空中砸會直接摔下去震地，傷害 10。冷卻 8 秒。"),
             ],
-            "rules": "蹲下閃普通揮劍、空中劍氣 · 跳起來閃蹲劈、地面劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
+            "rules": "蹲下（0.5 格）閃普通揮劍、空中劍氣 · 跳過 0.5 格閃蹲劈、地面劍氣、震地 · 跳劈蹲不掉 · 護盾擋全部 · 衝刺閃全部",
             "tips": "五個技能在空中也能放 · 站近一點讓手大一點 · 手掌朝鏡頭 · 光線打在正面",
         }
     if pid == 1:
@@ -1901,19 +1970,19 @@ def _help_texts(pid, zh):
         "title": "HOW TO PLAY", "keys": "ESC close    M change map    R restart    S tracking settings    Q quit", "who": who,
         "cards": [
             ("FORWARD / BACK", "walk", "Move the right hand left / right to walk. " + fwd),
-            ("JUMP", "jump", "Open hand (not a fist), move it UP. Jumps 1 unit: just onto stone and platforms."),
-            ("DUCK", "duck", "Fist, push it DOWN. Hand back up = stand. Ducking dodges a normal slash."),
+            ("JUMP / DOUBLE", "jump", "Open hand UP: jump 1 unit. In the air: hand down a bit, then UP again = double jump. Stone and platforms are solid."),
+            ("DUCK", "duck", "Fist, push it DOWN: the body is 0.5 tall. Dodges a normal slash and air waves, fits under low things."),
             ("SLASH", "slash", "Flick the wrist in place, like swinging a sword. 8 damage."),
             ("JUMP SLASH", "jumpslash", "Jump and flick at the same time (or flick in the air). Ducking can't dodge it! 12 damage."),
             ("LOW SLASH", "lowslash", "Fist down and flick at the same time (or flick while ducking). Only jumping dodges it. 8 damage."),
             ("RESET HAND", "reset", "Open hand moving down / fist moving up do nothing: move your hand back."),
-            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
+            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 0.5 tall, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
             ("LEFT: SHIELD", "shield", "Left FIST raised UP. Blocks every attack for 1.5 s. 6 s cooldown."),
             ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash 5 units that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
             ("LEFT: HEAL", "heal", "Open left hand raised UP. Get 15 HP back. 12 s cooldown."),
             ("LEFT: QUAKE", "quake", "Left FIST slammed DOWN: 0.35 s later the floor shakes 3 units around you, 8 damage unless they jump. In the air: slam down, 10. 8 s cooldown."),
         ],
-        "rules": "Duck: slash, air wave  ·  Jump: low slash, ground wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
+        "rules": "Duck (0.5): slash, air wave  ·  Jump 0.5: low slash, ground wave, quake  ·  Jump slash: can't duck  ·  Shield / dash: all",
         "tips": "All five skills work in the air too.  Tips: stand close, palm toward the camera, light on your face",
     }
 
@@ -2104,7 +2173,7 @@ def draw_help(frame, pid):
     if pic is None:                                   # no Pillow: a short English list instead
         frame[:] = (frame * 0.15).astype(frame.dtype)
         lines = ["HOW TO PLAY  (ESC to close)", "Right hand: move left/right = walk (toward the enemy = forward)",
-                 "Open hand UP = jump     Fist DOWN = duck     Flick the wrist = slash",
+                 "Open hand UP = jump (again in the air = double jump)     Fist DOWN = duck     Flick the wrist = slash",
                  "Jump + flick = JUMP SLASH (ducking can't dodge)   Duck + flick = LOW SLASH (only jumping dodges)",
                  "Open hand down / fist up = nothing (move your hand back)     Left hand: skills later"]
         s = frame.shape[0] / 720
