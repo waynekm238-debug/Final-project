@@ -5,7 +5,7 @@
 兩個都已經包含這些程式碼。
 
   技能   左手動作               在地上                               在空中                         冷卻
-  劍氣   張開,往對手方向推     飛 4 格,傷害 10,跳起來閃              從空中飛過去,要蹲下才閃得掉    3.5 秒
+  劍氣   張開,往對手方向推     飛 4 格,高 0.5,傷害 10,跳 0.5 格閃     從放的高度飛過去,蹲下閃        3.5 秒
   護盾   握拳,往上舉           1.5 秒內擋下所有攻擊                   一樣                           6 秒
   衝刺   握拳,往左或往右快揮   往那邊衝 5 格,衝的時候打不到你         衝的時候停在空中               2.5 秒
   治療   張開,往上舉           回復 15 HP                             一樣                           12 秒
@@ -36,7 +36,9 @@ WAVE_COOLDOWN = 3.5         # SWORD WAVE: open left hand PUSHED toward the enemy
 WAVE_DMG = 10
 WAVE_SPEED = 13.5           # units per second
 WAVE_RANGE = 4.0            # a sword wave flies this far (units) from your sword, then it's gone
-WAVE_DODGE_HEIGHT = 0.55    # in the air higher than this (units) -> the wave flies under you
+WAVE_H = 0.5                # a sword wave is 0.5 tall, starting at the feet of whoever fired it; it hits a body it touches
+                            # (from the ground: jump 0.5 to clear it, ducking doesn't help; from the air: duck under it)
+WAVE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # fired with the feet this high = AIR WAVE (ducking gets under it)
 SHIELD_COOLDOWN = 6.0       # SHIELD: left FIST raised UP -> blocks every slash and wave for SHIELD_TIME
 SHIELD_TIME = 1.5
 DASH_COOLDOWN = 2.5         # DASH: left FIST swiped left / right -> dash that way, nothing can hit you meanwhile
@@ -48,7 +50,7 @@ HEAL_HP = 15
 QUAKE_COOLDOWN = 8.0        # GROUND QUAKE: left FIST slammed DOWN -> after QUAKE_DELAY the floor shakes around you
 QUAKE_DMG = 8
 QUAKE_DELAY = 0.35          # time to see it coming and jump
-QUAKE_DODGE_HEIGHT = 0.35   # in the air higher than this (units) when it lands -> no damage
+QUAKE_DODGE_HEIGHT = JUMP_DODGE_HEIGHT   # in the air this high (units) when it lands -> no damage
 QUAKE_RANGE = 3.0           # the shock runs this far to each side of you (units); farther away it misses
 # Skills in the AIR:  wave = flies at your height (the other one must DUCK, jumping doesn't help)
 #                     quake = you slam straight down and the floor shakes when you land
@@ -205,7 +207,7 @@ class Game:  # 節錄
         p.skill_ready[skill] = now + SKILL_COOLDOWN[skill]
         p.skill_action = (skill.upper() + "!", now)
         if skill == "wave":                                 # flies at your height (in the air: duck to dodge it)
-            air = p.jump_offset > WAVE_DODGE_HEIGHT
+            air = p.jump_offset >= WAVE_DODGE_HEIGHT
             self.waves.append({"owner": p.pid, "x": p.x + p.facing * 0.6, "x0": p.x + p.facing * 0.6, "dir": p.facing,
                                "born": now, "passed": False, "h": round(p.jump_offset, 4), "air": air,
                                "level": round(p.ground, 4)})
@@ -237,22 +239,18 @@ class Game:  # 節錄
     # ---- 誰會被打到:揮劍、劍氣、震地都用 defends() 判斷閃避和格擋(新的函式) ----
     def defends(self, opp, kind, now):
         """Why opp is NOT hit by this attack (the text to show), or None if it hits.
-        kind: "normal" / "jump" / "low" slash, "wave", "airwave" or "quake"."""
+        kind: "normal" / "jump" / "low" slash, "wave" or "quake"."""
         if now < opp.dash_until:
             return "DODGE!"                                 # dashing: nothing hits
         if now < opp.shield_until:
             return "BLOCK!"                                 # shield: blocks everything
-        if kind == "normal" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # ducking dodges a normal slash
-        if kind == "low" and opp.jump_offset > LOW_DODGE_HEIGHT:
-            return "JUMP!"                                  # only jumping dodges a low slash
-        if kind == "wave" and opp.jump_offset > WAVE_DODGE_HEIGHT:
-            return "JUMP!"                                  # the wave flies under you
-        if kind == "airwave" and opp.crouch_amt > 0.5:
-            return "DUCK!"                                  # a wave from the air flies over you
-        if kind == "quake" and opp.jump_offset > QUAKE_DODGE_HEIGHT:
-            return "JUMP!"                                  # in the air when the floor shakes
-        return None
+        if kind == "normal" and opp.body_h <= CROUCH_H:
+            return "DUCK!"                                  # ducking (0.5 tall) dodges a normal slash
+        if kind == "low" and opp.jump_offset >= LOW_DODGE_HEIGHT:
+            return "JUMP!"                                  # only jumping 0.5 high dodges a low slash
+        if kind == "quake" and opp.jump_offset >= QUAKE_DODGE_HEIGHT:
+            return "JUMP!"                                  # 0.5 in the air when the floor shakes
+        return None                                         # (sword waves: update_waves checks the 0.5-tall wave vs the body)
 
     # ---- do_slash():判斷閃避改用 defends() ----
     def do_slash(self, p, now):
@@ -331,16 +329,25 @@ class Game:  # 節錄
                 wv["x"] = end
                 wv["done"] = True
             level = wv.get("level", 0.0)
-            if any(t["kind"] == "block" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > level + 0.15
-                   for t in self.terrain):
-                continue                                                 # hit stone: gone
+            w_lo = level + wv.get("h", 0.0)                              # the wave: from w_lo up to w_hi (0.5 tall)
+            w_hi = w_lo + WAVE_H
+            if any(t["kind"] != "lava" and t["x0"] <= wv["x"] <= t["x1"] and t["top"] > w_lo + 1e-6
+                   and t["bottom"] < w_hi - 1e-6 for t in self.terrain):
+                continue                                                 # hit stone / a platform: gone
             owner, target = self.players[wv["owner"]], self.players[3 - wv["owner"]]
             lo, hi = min(x_old, wv["x"]), max(x_old, wv["x"])
             if not wv["passed"] and lo <= target.x + PLAYER_W / 2 and hi >= target.x - PLAYER_W / 2:   # reached the body
-                if abs(target.ground - level) > WAVE_LEVEL_DIFF:
-                    why = "-"                                            # on another level: it flies past
+                feet = target.ground + target.jump_offset
+                if self.winner is not None:
+                    why = "-"
+                elif feet < w_hi - 1e-6 and feet + target.body_h > w_lo + 1e-6:   # the wave touches the body
+                    why = self.defends(target, "wave", now)                     # (shield / dash still save you)
+                elif target.jump_offset > 0.0 and feet >= w_hi - 1e-6:
+                    why = "JUMP!"                                        # jumped over it (0.5 high is enough)
+                elif target.body_h <= CROUCH_H and feet + PLAYER_H > w_lo + 1e-6:
+                    why = "DUCK!"                                        # ducked under it
                 else:
-                    why = self.defends(target, "airwave" if wv.get("air") else "wave", now) if self.winner is None else "-"
+                    why = "-"                                            # on another level: it flies past
                 if why is None:
                     self.hit(owner, target, WAVE_DMG, now)
                     continue                                             # the wave is used up
@@ -352,7 +359,7 @@ class Game:  # 節錄
         for a in alive:                                                  # two waves meeting cancel each other
             for b in alive:
                 if a["owner"] == 1 and b["owner"] == 2 and not a.get("gone") and not b.get("gone") \
-                        and abs(a.get("level", 0.0) - b.get("level", 0.0)) <= WAVE_LEVEL_DIFF \
+                        and abs(a.get("level", 0.0) + a.get("h", 0.0) - b.get("level", 0.0) - b.get("h", 0.0)) < WAVE_H \
                         and (a["x"] - b["x"]) * a["dir"] >= -0.15:
                     a["gone"] = b["gone"] = True
                     self.floaters.append({"text": "CLASH!", "x": (a["x"] + b["x"]) / 2, "y": a.get("level", 0.0) + 1.3, "t": now,
@@ -406,9 +413,9 @@ class Game:  # 節錄
                 cv2.circle(frame, (X, cy), int(0.51 * U), (255, 255, 255), max(1, int(1.5 * fs)))
         for wv in self.waves:                                            # sword waves (at the height they were fired)
             col = self.players[wv["owner"]].accent
-            cx, cy = self.sx(wv["x"]), self.sy(wv.get("level", 0.0) + wv.get("h", 0.0) + 0.52)
+            cx, cy = self.sx(wv["x"]), self.sy(wv.get("level", 0.0) + wv.get("h", 0.0) + WAVE_H / 2)   # as tall as it hits
             a0, a1 = (-70, 70) if wv["dir"] > 0 else (110, 250)
-            ax, ay = int(0.13 * U), int(0.35 * U)
+            ax, ay = int(0.13 * U), int(WAVE_H / 2 * U)
             for k in range(3, 0, -1):                                    # fading trail
                 tx = cx - wv["dir"] * int(k * 0.1 * U)
                 cv2.ellipse(frame, (tx, cy), (ax, ay), 0, a0, a1,
@@ -459,7 +466,7 @@ class Game:  # 節錄
 def _help_texts(pid, zh):  # 節錄
     cards_zh = [
         ...,
-                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，傷害 10。地上放的跳起來閃，空中放的蹲下閃。冷卻 3.5 秒。"),
+                ("左手：劍氣", "wave", "左手張開往對手推，飛 4 格，高 0.5 格，傷害 10。地上放的跳 0.5 格閃，空中放的蹲下閃。冷卻 3.5 秒。"),
                 ("左手：護盾", "shield", "左手握拳往上舉。1.5 秒內擋下所有攻擊。冷卻 6 秒。"),
                 ("左手：衝刺", "dash", "左手握拳往左或往右快揮，往那邊衝 5 格，衝的時候打不到你。空中衝會停在空中。冷卻 2.5 秒。"),
                 ("左手：治療", "heal", "左手張開往上舉。回復 15 HP。冷卻 12 秒。"),
@@ -467,7 +474,7 @@ def _help_texts(pid, zh):  # 節錄
     ]
     cards_en = [
         ...,
-            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
+            ("LEFT: WAVE", "wave", "Open left hand PUSHED toward the enemy. Flies 4 units, 0.5 tall, 10 damage. From the ground: jump to dodge; from the air: duck. 3.5 s cooldown."),
             ("LEFT: SHIELD", "shield", "Left FIST raised UP. Blocks every attack for 1.5 s. 6 s cooldown."),
             ("LEFT: DASH", "dash", "Left FIST swiped left / right: dash 5 units that way, nothing hits you. In the air you hang there. 2.5 s cooldown."),
             ("LEFT: HEAL", "heal", "Open left hand raised UP. Get 15 HP back. 12 s cooldown."),
