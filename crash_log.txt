@@ -1,0 +1,157 @@
+
+===== 2026-12-24 12:34:25 start error (python 3.14.7, C:\Users\yenla\AppData\Local\Python\pythoncore-3.14-64\python.exe) =====
+Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AttributeError: 'Player' object has no attribute 'y'
+
+===== 2026-12-24 12:39:27  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 12:43:39  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:29:19 start error (python 3.14.7, C:\Users\yenla\AppData\Local\Python\pythoncore-3.14-64\python.exe) =====
+Traceback (most recent call last):
+  File "<stdin>", line 16, in <module>
+AssertionError
+
+===== 2026-12-24 14:30:15  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:34:04  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:37:31  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:38:50  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:40:48  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:42:45  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-24 14:47:13  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:03:18  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:05:44  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:07:54  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: ?
+
+===== 2026-12-25 13:08:06  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:11:28  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:13:02  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:17:40  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:19:11  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:27:53  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:30:53  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:34:30  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:38:29  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:40:50  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:42:04 start error (python 3.14.7, C:\Users\yenla\AppData\Local\Python\pythoncore-3.14-64\python.exe) =====
+Traceback (most recent call last):
+  File "<stdin>", line 34, in <module>
+AssertionError
+
+===== 2026-12-25 13:43:06  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:45:32  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:47:47  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:50:41  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 13:58:37  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:04:25  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:25:20  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:27:56  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:28:45  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:30:56  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:33:49  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:38:28  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:42:47  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:45:14  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:48:26 start error (python 3.14.7, C:\Users\yenla\AppData\Local\Python\pythoncore-3.14-64\python.exe) =====
+Traceback (most recent call last):
+  File "<stdin>", line 36, in <module>
+AssertionError: (-20, [])
+
+===== 2026-12-25 14:49:18  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:52:03  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:54:00  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 14:57:01 start error (python 3.14.7, C:\Users\yenla\AppData\Local\Python\pythoncore-3.14-64\python.exe) =====
+Traceback (most recent call last):
+  File "<stdin>", line 56, in <module>
+AssertionError: (30, [('wave', 'right')])
+
+===== 2026-12-25 14:57:54  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 15:00:46  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 15:02:54  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 15:23:16  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: Q pressed
+
+===== 2026-12-25 15:41:38  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True) =====
+closed: ?

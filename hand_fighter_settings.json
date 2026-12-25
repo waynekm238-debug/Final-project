@@ -1,0 +1,19 @@
+{
+ "camera": 1.0,
+ "hand": 7,
+ "resolution": 640,
+ "sensitivity": 1.0,
+ "shake": 3,
+ "steady": 4,
+ "dash_distance": 0.7,
+ "wave_angle": 15,
+ "slash_angle": 25,
+ "mirror": 0,
+ "theme": "classic",
+ "style": 0,
+ "char": 1,
+ "w1": "longsword",
+ "w2": "longsword",
+ "c1": "knight",
+ "c2": "knight"
+}
