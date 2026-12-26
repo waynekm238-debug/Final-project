@@ -1,0 +1,121 @@
+
+===== 2026-12-26 17:25:45  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True, log=2) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 17:30:17  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True, log=2) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 17:40:12  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True, log=2) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 17:48:38  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True, log=2) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 17:57:40  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=True, log=2) =====
+2026-12-26 特效圖版
+
+===== 2026-12-26 17:57:40  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 18:02:27  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:06:40  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:07:19  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:08:16  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:13:39  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:16:43  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:18:52  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:26:54  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:29:35  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 特效圖版
+closed: Q pressed
+
+===== 2026-12-26 18:34:23  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 固定武器版
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 18:34:57  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 固定武器版
+closed: Q pressed
+
+===== 2026-12-26 18:37:56  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 固定武器版
+closed: Q pressed
+
+===== 2026-12-26 18:40:16  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 固定武器版
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 18:45:30  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 固定武器版
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 18:47:16  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 武士劍氣版
+closed: Q pressed
+
+===== 2026-12-26 18:54:45  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 能量對戰版
+closed: Q pressed
+
+===== 2026-12-26 18:58:51  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 居合蓄力版
+closed: Q pressed
+
+===== 2026-12-26 18:59:23  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 居合蓄力版
+closed: Q pressed
+
+===== 2026-12-26 19:01:02  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 居合蓄力版
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 20:05:32  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 居合蓄力版
+closed: Q pressed
+closed: left from the lobby / a menu (Esc or Q)
+
+===== 2026-12-26 20:28:29  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 職業下揮技能版
+closed: Q pressed
+
+===== 2026-12-26 20:33:42  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 下揮防誤觸版
+closed: Q pressed
+
+===== 2026-12-26 20:54:22  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 職業平衡版
+closed: Q pressed
+
+===== 2026-12-26 21:04:07  hand_fighter_online.py started  (python 3.14.7, opencv 5.1.0, CAMERA_THREAD=False, log=2 (auto: the game closed by itself before with the camera thread)) =====
+2026-12-26 職業平衡版
+closed: in a menu: the game window was closed (X / Alt+F4) or Windows hid it

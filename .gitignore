@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.task
+crash_log.txt
+hand_fighter_settings.json
+.env
+.venv/

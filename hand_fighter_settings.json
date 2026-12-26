@@ -1,0 +1,21 @@
+{
+ "camera": 1.0,
+ "hand": 6,
+ "resolution": 640,
+ "sensitivity": 0.5,
+ "shake": 3,
+ "strict": 1,
+ "fxsize": 1.5,
+ "steady": 2,
+ "slash_angle": 30,
+ "wave_drop": 0.9,
+ "samurai_wave_drop": 0.35,
+ "dash_threshold": 0.8,
+ "dash_window": 0.2,
+ "walk": 2.0,
+ "mirror": 0,
+ "c1": "samurai",
+ "c2": "knight",
+ "drop_v2": 1,
+ "angle_v2": 1
+}
